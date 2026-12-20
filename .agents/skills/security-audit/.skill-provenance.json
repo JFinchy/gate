@@ -1,0 +1,8 @@
+{
+  "skill_name": "security-audit",
+  "owner_repo": "cloudflare/security-audit-skill",
+  "skill_path": "skills/security-audit",
+  "commit_sha": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+  "content_sha256": "2e8da21fafc8ec3d9fc373988f584eddf86e6981faee89faae1f037cd88e5416",
+  "installed_at": "2026-12-20T04:44:38Z"
+}

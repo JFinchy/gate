@@ -1,0 +1,24 @@
+{
+  "profiles": {
+    "diagrams": {
+      "ui_mode": null,
+      "skills": [
+        "diagram-design"
+      ]
+    },
+    "security-audit": {
+      "ui_mode": null,
+      "skills": [
+        "security-audit",
+        "trailofbits-skills"
+      ]
+    },
+    "code-restraint": {
+      "ui_mode": null,
+      "skills": [
+        "ponytail",
+        "ponytail-review"
+      ]
+    }
+  }
+}

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>@gate · Architecture &amp; Control Loop</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;   /* deep warm charcoal */
+      --color-ink:     #f5f5f5;   /* warm off-white */
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · @gate Monorepo</p>
+    <h1>@gate Architecture &amp; Control Loop</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="gate-architecture-dark-title gate-architecture-dark-desc">
+        <title id="gate-architecture-dark-title">@gate Architecture &amp; Control Loop</title>
+        <desc id="gate-architecture-dark-desc">Architecture diagram showing how @gate/core connects pull request guardrails (@gate/pii, @gate/dag, @gate/mcp) and nightly benchmarking (@gate/bench) into baseline diffing and CI reporting.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+        </defs>
+
+        <!-- 1. Background -->
+        <rect width="100%" height="100%" fill="#2d3142"/>
+
+        <!-- 2. Zones -->
+        <!-- Zone 1: Pull Request -->
+        <rect x="40" y="24" width="880" height="124" rx="8"
+              fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <rect x="56" y="20" width="168" height="12" rx="2" fill="#2d3142"/>
+        <text x="140" y="28" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">PULL REQUEST · $0 OFFLINE</text>
+
+        <!-- Zone 2: @gate/core -->
+        <rect x="40" y="208" width="880" height="124" rx="8"
+              fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <rect x="248" y="204" width="184" height="12" rx="2" fill="#2d3142"/>
+        <text x="340" y="212" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">@GATE/CORE · SHARED CONTRACT</text>
+
+        <!-- Zone 3: Nightly / Pre-Release -->
+        <rect x="40" y="392" width="440" height="124" rx="8"
+              fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <rect x="56" y="388" width="144" height="12" rx="2" fill="#2d3142"/>
+        <text x="128" y="396" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">NIGHTLY / PRE-RELEASE</text>
+
+        <!-- 3. Arrows (drawn before nodes) -->
+        <!-- PII -> DAG -->
+        <line x1="376" y1="92" x2="280" y2="92" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- PII -> MCP -->
+        <line x1="584" y1="92" x2="680" y2="92" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Golden Set Schema -> DAG -->
+        <line x1="136" y1="240" x2="136" y2="128" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- DAG -> Baseline Differ -->
+        <path d="M 208,128 V 168 Q 208,176 216,176 H 472 Q 480,176 480,184 V 240"
+              fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- MCP -> Sliced Reporter -->
+        <line x1="788" y1="128" x2="788" y2="240" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Baseline Differ -> Sliced Reporter (focal output) -->
+        <line x1="584" y1="276" x2="680" y2="276" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- Golden Set Schema -> Bench (nightly/async) -->
+        <path d="M 172,312 V 356 Q 172,364 180,364 H 212 Q 220,364 220,372 V 424"
+              fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <!-- Bench -> Baseline Differ (nightly/async) -->
+        <path d="M 320,424 V 372 Q 320,364 328,364 H 472 Q 480,364 480,356 V 312"
+              fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+
+        <!-- 4. Arrow labels (opaque paper mask, 8px clear of stroke) -->
+        <rect x="300" y="72" width="56" height="12" rx="2" fill="#2d3142"/>
+        <text x="328" y="81" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">REDACTS</text>
+
+        <rect x="592" y="72" width="80" height="12" rx="2" fill="#2d3142"/>
+        <text x="632" y="81" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.06em">PII SCANNER</text>
+
+        <!-- 5. Nodes -->
+        <!-- Node: @gate/dag (backend) -->
+        <rect x="64" y="56" width="216" height="72" rx="6" fill="#2d3142"/>
+        <rect x="64" y="56" width="216" height="72" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <rect x="72" y="64" width="32" height="12" rx="2" fill="transparent" stroke="rgba(245,245,245,0.40)" stroke-width="0.8"/>
+        <text x="88" y="73" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DAG</text>
+        <text x="172" y="96" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">@gate/dag</text>
+        <text x="172" y="112" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">trajectories · mocks · faults</text>
+
+        <!-- Node: @gate/pii (security) -->
+        <rect x="376" y="56" width="208" height="72" rx="6" fill="#2d3142"/>
+        <rect x="376" y="56" width="208" height="72" rx="6" fill="rgba(240,138,89,0.06)" stroke="rgba(240,138,89,0.50)" stroke-width="1" stroke-dasharray="4,4"/>
+        <rect x="384" y="64" width="36" height="12" rx="2" fill="transparent" stroke="rgba(240,138,89,0.40)" stroke-width="0.8"/>
+        <text x="402" y="73" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RUST</text>
+        <text x="480" y="96" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">@gate/pii</text>
+        <text x="480" y="112" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Rust napi-rs · reversible</text>
+
+        <!-- Node: @gate/mcp (backend) -->
+        <rect x="680" y="56" width="216" height="72" rx="6" fill="#2d3142"/>
+        <rect x="680" y="56" width="216" height="72" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <rect x="688" y="64" width="32" height="12" rx="2" fill="transparent" stroke="rgba(245,245,245,0.40)" stroke-width="0.8"/>
+        <text x="704" y="73" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">MCP</text>
+        <text x="788" y="96" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">@gate/mcp</text>
+        <text x="788" y="112" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">matchers · fuzzer · tripwires</text>
+
+        <!-- Node: Golden Set Schema (input) -->
+        <rect x="64" y="240" width="216" height="72" rx="6" fill="#2d3142"/>
+        <rect x="64" y="240" width="216" height="72" rx="6" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+        <rect x="72" y="248" width="36" height="12" rx="2" fill="transparent" stroke="rgba(148,158,178,0.40)" stroke-width="0.8"/>
+        <text x="90" y="257" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DATA</text>
+        <text x="172" y="280" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Golden Set Schema</text>
+        <text x="172" y="296" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">inputs · keys · binary rubrics</text>
+
+        <!-- Node: Baseline Differ (focal) -->
+        <rect x="376" y="240" width="208" height="72" rx="6" fill="#2d3142"/>
+        <rect x="376" y="240" width="208" height="72" rx="6" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+        <rect x="384" y="248" width="36" height="12" rx="2" fill="transparent" stroke="rgba(240,138,89,0.50)" stroke-width="0.8"/>
+        <text x="402" y="257" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
+        <text x="480" y="280" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Baseline Differ</text>
+        <text x="480" y="296" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">pass@k · pass^k · delta gates</text>
+
+        <!-- Node: Sliced Reporter (store) -->
+        <rect x="680" y="240" width="216" height="72" rx="6" fill="#2d3142"/>
+        <rect x="680" y="240" width="216" height="72" rx="6" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="1"/>
+        <rect x="688" y="248" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,192,192,0.40)" stroke-width="0.8"/>
+        <text x="704" y="257" fill="#bfc0c0" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">OUT</text>
+        <text x="788" y="280" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Sliced Reporter</text>
+        <text x="788" y="296" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">terminal · GitHub PR markdown</text>
+
+        <!-- Node: @gate/bench (external) -->
+        <rect x="144" y="424" width="232" height="72" rx="6" fill="#2d3142"/>
+        <rect x="144" y="424" width="232" height="72" rx="6" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <rect x="152" y="432" width="32" height="12" rx="2" fill="transparent" stroke="rgba(245,245,245,0.22)" stroke-width="0.8"/>
+        <text x="168" y="441" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">LLM</text>
+        <text x="260" y="464" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">@gate/bench</text>
+        <text x="260" y="480" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Bedrock · Ollama · OpenRouter</text>
+
+        <!-- Editorial annotation callout -->
+        <path d="M 548,456 Q 464,448 384,460" fill="none" stroke="rgba(245,245,245,0.30)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="384" cy="460" r="2" fill="#bfc0c0"/>
+        <text x="556" y="460" fill="#bfc0c0" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', serif" text-anchor="start">blind rubrics · accuracy × latency × cost</text>
+
+        <!-- 6. Legend strip -->
+        <line x1="40" y1="532" x2="920" y2="532" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <text x="40" y="556" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+
+        <rect x="112" y="548" width="14" height="10" rx="2" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+        <text x="132" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Focal gate</text>
+
+        <rect x="248" y="548" width="14" height="10" rx="2" fill="rgba(240,138,89,0.06)" stroke="rgba(240,138,89,0.50)" stroke-width="1" stroke-dasharray="4,4"/>
+        <text x="268" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">PII boundary</text>
+
+        <rect x="384" y="548" width="14" height="10" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="404" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">PR verifier</text>
+
+        <rect x="520" y="548" width="14" height="10" rx="2" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+        <text x="540" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Golden set</text>
+
+        <rect x="656" y="548" width="14" height="10" rx="2" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="1"/>
+        <text x="676" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Report output</text>
+
+        <rect x="792" y="548" width="14" height="10" rx="2" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="812" y="556" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Model bench</text>
+
+        <line x1="112" y1="576" x2="140" y2="576" stroke="#f08a59" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <text x="148" y="579" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Gate output</text>
+
+        <line x1="288" y1="576" x2="316" y2="576" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="324" y="579" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">PR deterministic</text>
+
+        <line x1="488" y1="576" x2="516" y2="576" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="524" y="579" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Nightly / async</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
