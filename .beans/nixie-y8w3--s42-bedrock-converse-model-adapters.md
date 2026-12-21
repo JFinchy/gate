@@ -1,14 +1,14 @@
 ---
 # nixie-y8w3
 title: S4.2 — Bedrock Converse & Model Adapters
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-4
     - bench
 created_at: 2026-12-21T04:20:36Z
-updated_at: 2026-12-21T04:20:36Z
+updated_at: 2026-12-21T06:11:12Z
 parent: nixie-npn2
 blocked_by:
     - nixie-rb4x

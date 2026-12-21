@@ -18,7 +18,7 @@
 
 ## Sprint 4: `@gate/dag` & `@gate/bench` (Trajectories & Bedrock Pareto)
 - [x] **S4.1 — DAG Runner & Trajectory Matchers:** Implement node-level tool mocking, `injectNodeFailure()`, `pass^k` trial execution, and `toFollowPath` / `not.toVisit` Vitest matchers. *AC: 3-node mock DAG test verifies routing, fault recovery, and loop-breaker trip.*
-- [ ] **S4.2 — Bedrock Converse & Model Adapters:** Implement unified runner interface for AWS Bedrock Converse API (`@aws-sdk/client-bedrock-runtime`) and Ollama/OpenRouter with token/latency accounting. *AC: Mocked adapter tests verify normalized cost and p95 latency calculation.*
+- [x] **S4.2 — Bedrock Converse & Model Adapters:** Implement unified runner interface for AWS Bedrock Converse API (`@aws-sdk/client-bedrock-runtime`) and Ollama/OpenRouter with token/latency accounting. *AC: Mocked adapter tests verify normalized cost and p95 latency calculation.*
 - [ ] **S4.3 — Blind Binary-Rubric Judge & Pareto Table:** Implement deterministic-first scoring + blind, order-swapped (A/B & B/A) binary rubric judging and Pareto frontier table output. *AC: CLI outputs Accuracy × p95 Latency × Cost table and fails CI on baseline regression.*
 
 ## Sprint 5: Built-In Validation & Demo Suite (`examples/order-support-demo`)
