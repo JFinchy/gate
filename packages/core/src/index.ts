@@ -83,3 +83,9 @@ export {
   FLOAT_EPSILON,
   diffBaseline,
 } from './differ.js';
+
+export {
+  formatMarkdownReport,
+  formatTerminalReport,
+  type TerminalReportOptions,
+} from './reporter.js';
