@@ -11,5 +11,7 @@ set -euo pipefail
 # unset CLAUDECODE ANTHROPIC_API_KEY
 
 echo "[init.sh] Running baseline smoke check in $PWD..."
-true
+if [ -d node_modules ]; then
+  pnpm typecheck && pnpm test
+fi
 echo "[init.sh] Baseline OK."

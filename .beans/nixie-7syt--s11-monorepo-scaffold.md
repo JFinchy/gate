@@ -1,14 +1,14 @@
 ---
 # nixie-7syt
 title: S1.1 — Monorepo Scaffold
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-1
     - core
 created_at: 2026-12-20T23:39:39Z
-updated_at: 2026-12-20T23:39:39Z
+updated_at: 2026-12-21T04:28:16Z
 parent: nixie-nel5
 ---
 
