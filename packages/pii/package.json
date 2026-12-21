@@ -1,0 +1,37 @@
+{
+  "name": "@gate/pii",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": ["dist", "*.node"],
+  "napi": {
+    "name": "gate-pii",
+    "triples": {
+      "defaults": true
+    }
+  },
+  "scripts": {
+    "build:debug": "napi build --platform --js false",
+    "build:native": "napi build --platform --release --js false",
+    "build": "pnpm run build:native && tsup",
+    "test:rust": "cargo test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gate/core": "workspace:*",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.0"
+  }
+}

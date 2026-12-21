@@ -1,14 +1,14 @@
 ---
 # nixie-v3c8
 title: S3.1 — Rust Core & napi-rs Scaffold
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-3
     - pii
 created_at: 2026-12-21T04:20:36Z
-updated_at: 2026-12-21T04:20:36Z
+updated_at: 2026-12-21T05:56:02Z
 parent: nixie-xz7j
 blocked_by:
     - nixie-rb4x

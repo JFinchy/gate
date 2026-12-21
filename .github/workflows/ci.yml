@@ -21,8 +21,14 @@ jobs:
           node-version: 20
           cache: pnpm
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Rust tests
+        run: cargo test --manifest-path packages/pii/Cargo.toml
 
       - name: Lint
         run: pnpm lint
