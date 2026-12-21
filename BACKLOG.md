@@ -2,7 +2,7 @@
 
 ## Sprint 1: `@gate/core` (Shared Schemas, Differ & Reporter)
 - [x] **S1.1 — Monorepo Scaffold:** Initialize pnpm workspaces, root strict `tsconfig.base.json`, Vitest, tsup, and GitHub Actions CI. *AC: `pnpm test && pnpm typecheck && pnpm build` passes.*
-- [ ] **S1.2 — Golden Set & Rubric Schemas:** Implement `GoldenSetSchema`, `GoldenCaseSchema`, `RubricItemSchema`, and `PiiScanner` interface in `packages/core`. *AC: Unit tests validate valid/invalid JSON fixtures and export clean TS types.*
+- [x] **S1.2 — Golden Set & Rubric Schemas:** Implement `GoldenSetSchema`, `GoldenCaseSchema`, `RubricItemSchema`, and `PiiScanner` interface in `packages/core`. *AC: Unit tests validate valid/invalid JSON fixtures and export clean TS types.*
 - [ ] **S1.3 — Trial Math & Baseline Differ:** Implement `pass@k`, `pass^k`, and `diffBaseline(current, baseline, policy)` enforcing 0 critical regressions, max `pass^k` drop, and cost/latency budgets. *AC: Unit tests cover passing deltas, critical regressions, and sliced tag drops.*
 - [ ] **S1.4 — Sliced & Clustered Reporter:** Build terminal + Markdown CI reporter grouping failures by root cause (`wrong_route`, `schema_mismatch`, `pii_leak`) and slicing by tags. *AC: Snapshot tests verify crisp, readable output.*
 

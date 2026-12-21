@@ -1,14 +1,14 @@
 ---
 # nixie-rb4x
 title: S1.2 — Golden Set, Contracts & Error Schemas
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-1
     - core
 created_at: 2026-12-20T23:39:44Z
-updated_at: 2026-12-20T23:39:44Z
+updated_at: 2026-12-21T04:29:13Z
 parent: nixie-nel5
 blocked_by:
     - nixie-7syt

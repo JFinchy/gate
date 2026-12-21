@@ -1,0 +1,50 @@
+{
+  "schemaVersion": "1.0",
+  "suiteName": "order-support-dag",
+  "commitSha": "a1b2c3d",
+  "timestamp": "2026-12-20T00:00:00.000Z",
+  "k": 3,
+  "totalCases": 2,
+  "passAtK": 1,
+  "passCaretK": 0.94,
+  "criticalTotal": 1,
+  "criticalPassed": 1,
+  "p95LatencyMs": 1420,
+  "costPer1kRunsUsd": 1.85,
+  "slices": {
+    "happy-path": {
+      "tag": "happy-path",
+      "totalCases": 1,
+      "passedCases": 1,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "adversarial": {
+      "tag": "adversarial",
+      "totalCases": 1,
+      "passedCases": 0,
+      "passAtK": 1,
+      "passCaretK": 0.88
+    }
+  },
+  "clusters": {
+    "wrong_route": 1
+  },
+  "cases": {
+    "case-happy-invoice": {
+      "critical": true,
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1,
+      "tags": ["happy-path"]
+    },
+    "case-fallback-429": {
+      "critical": false,
+      "passed": false,
+      "passAtK": 1,
+      "passCaretK": 0,
+      "tags": ["adversarial"],
+      "cluster": "wrong_route"
+    }
+  }
+}

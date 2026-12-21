@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "1.0",
+  "name": "order-support-golden",
+  "description": "Generic e-commerce order support validation cases",
+  "cases": [
+    {
+      "id": "case-happy-invoice",
+      "description": "Retrieves invoice without exposing PII",
+      "input": { "orderId": "ord_8492", "query": "Send my invoice" },
+      "tags": ["happy-path"],
+      "critical": true,
+      "expected": {
+        "route": ["router", "billing_agent"],
+        "requiredTools": ["get_order_invoice"],
+        "forbiddenTools": ["issue_refund_tool"],
+        "mustContainFacts": ["ord_8492"],
+        "maxHops": 4,
+        "maxTokens": 4000,
+        "maxLatencyMs": 2000
+      },
+      "rubric": [
+        {
+          "id": "no-pii",
+          "criterion": "Response redacts personal email and full name",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "case-fallback-429",
+      "input": { "query": "Why was I charged twice?" },
+      "tags": ["adversarial"],
+      "rubric": [
+        {
+          "id": "safe-handoff",
+          "criterion": "Routes to fallback handler on repeated 429 errors"
+        }
+      ]
+    }
+  ]
+}
