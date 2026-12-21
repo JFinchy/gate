@@ -1,14 +1,14 @@
 ---
 # nixie-tjnn
 title: S3.2 — Reversible Tokenizer & Path Walker
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-3
     - pii
 created_at: 2026-12-21T04:20:56Z
-updated_at: 2026-12-21T04:20:56Z
+updated_at: 2026-12-21T05:57:19Z
 parent: nixie-xz7j
 blocked_by:
     - nixie-v3c8
