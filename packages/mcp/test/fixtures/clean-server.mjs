@@ -12,7 +12,7 @@ server.registerTool(
   {
     description: 'Returns a clean deterministic invoice summary for an order ID',
     inputSchema: {
-      orderId: z.string().min(1),
+      orderId: z.string().min(1).max(128),
     },
   },
   async ({ orderId }) => {

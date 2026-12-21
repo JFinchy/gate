@@ -1,14 +1,14 @@
 ---
 # nixie-gp8b
 title: S2.3 — Adversarial Fuzzer & Standalone CLI
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-2
     - mcp
 created_at: 2026-12-21T04:20:56Z
-updated_at: 2026-12-21T04:20:56Z
+updated_at: 2026-12-21T05:04:40Z
 parent: nixie-a8x6
 blocked_by:
     - nixie-tm2g

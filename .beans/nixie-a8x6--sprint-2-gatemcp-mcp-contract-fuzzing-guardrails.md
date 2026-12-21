@@ -1,14 +1,14 @@
 ---
 # nixie-a8x6
 title: 'Sprint 2: @gate/mcp — MCP Contract, Fuzzing & Guardrails'
-status: todo
+status: completed
 type: epic
 priority: high
 tags:
     - sprint-2
     - mcp
 created_at: 2026-12-21T04:20:27Z
-updated_at: 2026-12-21T04:20:27Z
+updated_at: 2026-12-21T05:04:40Z
 ---
 
 Detailed implementation specs and sub-agent briefs live in docs/plans/sprint-2-mcp.md, ARCHITECTURE.md, and BACKLOG.md.

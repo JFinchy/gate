@@ -14,6 +14,14 @@ export {
   type JsonSchemaSubset,
   type MatcherResult,
 } from './matchers.js';
+export {
+  fuzzTool,
+  generateAdversarialPayloads,
+  type FuzzCaseKind,
+  type FuzzIssue,
+  type FuzzReport,
+  type FuzzToolOptions,
+} from './fuzzer.js';
 export type {
   McpContentBlock,
   McpFrameRecord,
