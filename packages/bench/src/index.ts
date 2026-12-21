@@ -10,9 +10,32 @@ export {
 } from './adapters/mock.js';
 export { OllamaAdapter, type OllamaAdapterOptions } from './adapters/ollama.js';
 export { OpenRouterAdapter, type OpenRouterAdapterOptions } from './adapters/openrouter.js';
+export { runCli, type CliIo } from './cli.js';
+export {
+  comparePairwiseBlind,
+  evaluateBinaryRubric,
+  stripModelIdentity,
+  type BinaryRubricItemResult,
+  type BinaryRubricResult,
+  type ComparePairwiseBlindParams,
+  type EvaluateBinaryRubricParams,
+  type PairwiseComparisonResult,
+} from './judge.js';
+export {
+  computeParetoFrontier,
+  formatParetoTable,
+  type ParetoInputRow,
+  type ParetoRow,
+} from './pareto.js';
 export {
   MODEL_PRICING_TABLE,
   estimateCostUsd,
   resolveModelPrice,
   type ModelPrice,
 } from './pricing.js';
+export {
+  runBenchmark,
+  type BenchmarkResult,
+  type BenchmarkSummaryEntry,
+  type RunBenchmarkOptions,
+} from './runner.js';
