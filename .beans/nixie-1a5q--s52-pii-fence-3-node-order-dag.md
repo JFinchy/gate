@@ -1,14 +1,14 @@
 ---
 # nixie-1a5q
 title: S5.2 — PII Fence & 3-Node Order DAG
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - sprint-5
     - demo
 created_at: 2026-12-21T04:21:09Z
-updated_at: 2026-12-21T04:21:09Z
+updated_at: 2026-12-21T12:25:51Z
 parent: nixie-ht0p
 blocked_by:
     - nixie-0gjn
