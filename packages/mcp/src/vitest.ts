@@ -1,7 +1,9 @@
 import type { PiiScanner } from '@gate/core';
-import { expect } from 'vitest';
+import { type Assertion, expect } from 'vitest';
 import type { z } from 'zod';
 import { type JsonSchemaSubset, gateMcpMatchers } from './matchers.js';
+
+export type GateMcpAssertion<T = unknown> = Assertion<T>;
 
 export interface GateMcpMatchers<R = unknown> {
   toExposeTool(toolName: string): Promise<R>;

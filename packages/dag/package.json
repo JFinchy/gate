@@ -2,7 +2,7 @@
   "name": "@gate/dag",
   "version": "0.1.0",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["./dist/vitest.mjs", "./dist/vitest.cjs"],
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",

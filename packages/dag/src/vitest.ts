@@ -1,5 +1,7 @@
-import { expect } from 'vitest';
+import { type Assertion, expect } from 'vitest';
 import { type LoopBreakerLimits, gateDagMatchers } from './matchers.js';
+
+export type GateDagAssertion<T = unknown> = Assertion<T>;
 
 export interface GateDagMatchers<R = unknown> {
   toFollowPath(expectedPath: readonly string[]): R;
