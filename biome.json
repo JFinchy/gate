@@ -16,6 +16,7 @@
       ".gemini",
       ".opencode",
       "docs/diagrams",
+      "packages/pii/index.d.ts",
       "pnpm-lock.yaml"
     ]
   },

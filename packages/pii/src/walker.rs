@@ -37,6 +37,21 @@ fn any_rule_has_prefix(rules: &[SensitiveRule], path: &[PathSegment]) -> bool {
     })
 }
 
+fn is_redacted_token(s: &str) -> bool {
+    let Some(inner) = s.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
+        return false;
+    };
+    let Some((prefix, digits)) = inner.rsplit_once('_') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn walk_value(
     value: &mut Value,
     path_segments: &mut Vec<PathSegment>,
@@ -49,7 +64,7 @@ fn walk_value(
         match value {
             Value::Null => return Ok(()),
             Value::String(s) => {
-                if s.is_empty() {
+                if s.is_empty() || is_redacted_token(s) {
                     return Ok(());
                 }
                 let token = session.get_or_create_token(&matched_rule.entity_type, s)?;

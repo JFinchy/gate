@@ -1,14 +1,14 @@
 ---
 # nixie-xz7j
 title: 'Sprint 3: @gate/pii — Rust Core (napi-rs) + Zod Fence'
-status: todo
+status: completed
 type: epic
 priority: high
 tags:
     - sprint-3
     - pii
 created_at: 2026-12-21T04:20:27Z
-updated_at: 2026-12-21T04:20:27Z
+updated_at: 2026-12-21T05:59:01Z
 ---
 
 Detailed implementation specs and sub-agent briefs live in docs/plans/sprint-3-pii.md, ARCHITECTURE.md, and BACKLOG.md.

@@ -14,7 +14,7 @@
 ## Sprint 3: `@gate/pii` (Rust Core + TS Zod Wrapper)
 - [x] **S3.1 — Rust Core & `napi-rs` Scaffold:** Initialize Cargo crate in `packages/pii` with `napi-rs` build pipeline. *AC: Node.js test imports and calls a compiled Rust function.*
 - [x] **S3.2 — Reversible Tokenizer & Path Walker:** Implement deterministic pseudonymizer (`[ENTITY_1]`), schema-path redactor, and fail-closed re-hydration in Rust. *AC: Rust + Node tests verify round-trip fidelity and fail-closed behavior on malformed input.*
-- [ ] **S3.3 — Zod Wrapper & `@gate/mcp` Integration:** Build `createZodPiiFence(schema)` extracting `@sensitive` metadata and wire it into `@gate/mcp`'s `PiiScanner` interface. *AC: End-to-end test redacts and re-hydrates a Zod-validated tool payload.*
+- [x] **S3.3 — Zod Wrapper & `@gate/mcp` Integration:** Build `createZodPiiFence(schema)` extracting `@sensitive` metadata and wire it into `@gate/mcp`'s `PiiScanner` interface. *AC: End-to-end test redacts and re-hydrates a Zod-validated tool payload.*
 
 ## Sprint 4: `@gate/dag` & `@gate/bench` (Trajectories & Bedrock Pareto)
 - [ ] **S4.1 — DAG Runner & Trajectory Matchers:** Implement node-level tool mocking, `injectNodeFailure()`, `pass^k` trial execution, and `toFollowPath` / `not.toVisit` Vitest matchers. *AC: 3-node mock DAG test verifies routing, fault recovery, and loop-breaker trip.*

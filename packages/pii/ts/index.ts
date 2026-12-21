@@ -1,29 +1,14 @@
-import {
+export {
+  disposeSession,
+  piiEngineVersion,
+  redactJson,
+  rehydrateText,
+  sessionTokenCount,
   type NativeFinding,
   type NativeRedactOutput,
   type NativeSessionHandle,
   type SensitiveRule,
-  loadNativePii,
-} from './native.js';
+} from './native-ops.js';
 
-export type { NativeFinding, NativeRedactOutput, NativeSessionHandle, SensitiveRule };
-
-export function piiEngineVersion(): string {
-  return loadNativePii().piiEngineVersion();
-}
-
-export function redactJson(jsonStr: string, rules: SensitiveRule[]): NativeRedactOutput {
-  return loadNativePii().redactJson(jsonStr, rules);
-}
-
-export function rehydrateText(text: string, handle: NativeSessionHandle): string {
-  return loadNativePii().rehydrateText(text, handle);
-}
-
-export function disposeSession(handle: NativeSessionHandle): void {
-  loadNativePii().disposeSession(handle);
-}
-
-export function sessionTokenCount(handle: NativeSessionHandle): number {
-  return loadNativePii().sessionTokenCount(handle);
-}
+export { createZodPiiFence, type PiiFence } from './fence.js';
+export { extractSensitiveRules } from './zod-walker.js';

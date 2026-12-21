@@ -1,14 +1,14 @@
 ---
 # nixie-aiur
 title: S3.3 — Zod Wrapper & @gate/mcp Integration
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-3
     - pii
 created_at: 2026-12-21T04:21:03Z
-updated_at: 2026-12-21T04:21:03Z
+updated_at: 2026-12-21T05:59:01Z
 parent: nixie-xz7j
 blocked_by:
     - nixie-tjnn

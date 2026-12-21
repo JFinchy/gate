@@ -54,6 +54,9 @@ importers:
         specifier: ^3.24.2
         version: 3.25.76
     devDependencies:
+      '@gate/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@napi-rs/cli':
         specifier: ^2.18.0
         version: 2.18.4
