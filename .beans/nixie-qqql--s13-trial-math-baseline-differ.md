@@ -1,14 +1,14 @@
 ---
 # nixie-qqql
 title: S1.3 — Trial Math & Baseline Differ
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-1
     - core
 created_at: 2026-12-20T23:39:51Z
-updated_at: 2026-12-20T23:39:51Z
+updated_at: 2026-12-21T04:30:08Z
 parent: nixie-nel5
 blocked_by:
     - nixie-rb4x

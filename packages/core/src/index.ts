@@ -68,3 +68,18 @@ export {
   type SliceThreshold,
   type TrialOutcome,
 } from './contracts/baseline.js';
+
+export {
+  computeCaseTrialMetrics,
+  computePercentile,
+  estimatePassAtK,
+  summarizeEvalRun,
+  type CaseTrialMetrics,
+  type SummarizeEvalRunInput,
+} from './math.js';
+
+export {
+  DEFAULT_GATE_POLICY,
+  FLOAT_EPSILON,
+  diffBaseline,
+} from './differ.js';
