@@ -6,7 +6,7 @@ Deterministic, Vitest-native AI verification, PII pseudonymization, DAG trajecto
 ## Stack & Commands
 - **Workspace:** pnpm workspaces + Node 20+ + TypeScript (strict)
 - **Rust Crate (`packages/pii`):** Cargo + `napi-rs` (Node native addon)
-- **Commands:** `pnpm test` | `pnpm typecheck` | `pnpm build` | `pnpm lint`
+- **Commands:** `pnpm test` | `pnpm typecheck` | `pnpm build` | `pnpm lint` | `pnpm demo`
 
 ## Hard Operating Rules
 1. **No Live LLMs in Unit/Integration CI:** All `@gate/core`, `@gate/mcp`, `@gate/pii`, and `@gate/dag` tests must run 100% offline and deterministically. Only `@gate/bench` calls live model APIs (mocked in CI).
