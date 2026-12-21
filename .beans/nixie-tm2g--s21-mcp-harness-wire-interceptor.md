@@ -1,14 +1,14 @@
 ---
 # nixie-tm2g
 title: S2.1 — MCP Harness & Wire Interceptor
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-2
     - mcp
 created_at: 2026-12-21T04:20:36Z
-updated_at: 2026-12-21T04:20:36Z
+updated_at: 2026-12-21T05:00:12Z
 parent: nixie-a8x6
 blocked_by:
     - nixie-rb4x

@@ -7,7 +7,7 @@
 - [x] **S1.4 — Sliced & Clustered Reporter:** Build terminal + Markdown CI reporter grouping failures by root cause (`wrong_route`, `schema_mismatch`, `pii_leak`) and slicing by tags. *AC: Snapshot tests verify crisp, readable output.*
 
 ## Sprint 2: `@gate/mcp` (MCP Contract, Fuzzing & Guardrails)
-- [ ] **S2.1 — MCP Harness & Wire Interceptor:** Wrap `@modelcontextprotocol/sdk` (`stdio` + Streamable HTTP) with guaranteed child-process teardown and JSON-RPC frame/byte/latency capture. *AC: Integration test against local mock MCP server exits with zero orphan processes.*
+- [x] **S2.1 — MCP Harness & Wire Interceptor:** Wrap `@modelcontextprotocol/sdk` (`stdio` + Streamable HTTP) with guaranteed child-process teardown and JSON-RPC frame/byte/latency capture. *AC: Integration test against local mock MCP server exits with zero orphan processes.*
 - [ ] **S2.2 — Vitest Matchers:** Implement `toExposeTool`, `toMatchToolSchema`, `toStayUnderTokenBudget`, `toHaveNoPII`, and `toHaveNoPromptInjection`. *AC: Passing and failing Vitest matcher tests with clear diffs.*
 - [ ] **S2.3 — Adversarial Fuzzer & Standalone CLI:** Implement `fuzzTool()` (stringified numbers, `null` optionals, missing required keys, 100KB strings) and `npx gate-mcp fuzz --cmd "..."` CLI. *AC: Detects crashes and leaked stack traces on a deliberately buggy mock server.*
 
