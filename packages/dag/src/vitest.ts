@@ -1,0 +1,15 @@
+import { expect } from 'vitest';
+import { type LoopBreakerLimits, gateDagMatchers } from './matchers.js';
+
+export interface GateDagMatchers<R = unknown> {
+  toFollowPath(expectedPath: readonly string[]): R;
+  toVisit(targetId: string): R;
+  toTripLoopBreakerWithin(limits: LoopBreakerLimits): R;
+}
+
+declare module 'vitest' {
+  interface Assertion<T> extends GateDagMatchers<T> {}
+  interface AsymmetricMatchersContaining extends GateDagMatchers {}
+}
+
+expect.extend(gateDagMatchers);

@@ -1,0 +1,335 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  EXIT_HARNESS_ERROR,
+  GateError,
+  type PiiSession,
+  type TraceEvent,
+  computeCaseTrialMetrics,
+} from '@gate/core';
+import type {
+  DagGraph,
+  DagNodeResult,
+  DagRunOptions,
+  DagSingleTrialTrace,
+  DagTrace,
+  FaultRule,
+  LoopBreakReason,
+} from './types.js';
+
+const DEFAULT_MAX_HOPS = 20;
+const DEFAULT_MAX_TOKENS = 100_000;
+
+function hashArgs(args: Record<string, unknown>): string {
+  const canonical = JSON.stringify(args, Object.keys(args).sort());
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+}
+
+function measureBytes(value: unknown): number {
+  const encoded = JSON.stringify(value) ?? '';
+  return Buffer.byteLength(encoded, 'utf8');
+}
+
+function cloneFaults(faults: readonly FaultRule[] | undefined): FaultRule[] {
+  if (faults === undefined) {
+    return [];
+  }
+  return faults.map((rule) => ({ ...rule }));
+}
+
+function toError(error: string | Error): Error {
+  return error instanceof Error ? error : new Error(error);
+}
+
+function hasStackTrace(text: string): boolean {
+  return /\bat\s+[^\n]+\([^)]+:\d+:\d+\)/.test(text);
+}
+
+async function runSingleTrial(
+  graph: DagGraph,
+  options: DagRunOptions,
+  trialIndex: number,
+  runId: string,
+): Promise<DagSingleTrialTrace> {
+  const maxHops = options.constraints?.maxHops ?? DEFAULT_MAX_HOPS;
+  const maxTokens = options.constraints?.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const faults = cloneFaults(options.faults);
+
+  const visitedPath: string[] = [];
+  const visitedTools: string[] = [];
+  const events: TraceEvent[] = [];
+  const state: Record<string, unknown> = {};
+
+  let hopCount = 0;
+  let totalTokens = 0;
+  let loopBroken = false;
+  let loopBreakReason: LoopBreakReason | undefined;
+  let finalOutput: unknown = undefined;
+  let trialError: string | undefined;
+  let passed = true;
+
+  let piiSession: PiiSession | undefined;
+  let currentInput = options.input;
+
+  if (options.piiScanner !== undefined) {
+    const redacted = options.piiScanner.redact(options.input);
+    piiSession = redacted.session;
+    currentInput = redacted.redacted;
+    if (redacted.findings.length > 0) {
+      events.push({
+        type: 'pii_detected',
+        timestampMs: Date.now(),
+        runId,
+        nodeId: graph.entryNode,
+        findings: redacted.findings,
+      });
+    }
+  }
+
+  let currentNodeId: string | null | undefined = graph.entryNode;
+
+  try {
+    while (currentNodeId !== null && currentNodeId !== undefined) {
+      const node = graph.nodes[currentNodeId];
+      if (node === undefined) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `DAG graph "${graph.name}" transitioned to unknown node "${currentNodeId}"`,
+          { graphName: graph.name, nodeId: currentNodeId },
+        );
+      }
+
+      if (hopCount >= maxHops) {
+        loopBroken = true;
+        loopBreakReason = 'max_hops';
+        passed = false;
+        events.push({
+          type: 'loop_break',
+          timestampMs: Date.now(),
+          runId,
+          nodeId: node.id,
+          reason: 'max_hops',
+          hopCount,
+        });
+        break;
+      }
+
+      hopCount += 1;
+      visitedPath.push(node.id);
+      const enterTs = Date.now();
+      events.push({
+        type: 'node_enter',
+        timestampMs: enterTs,
+        runId,
+        nodeId: node.id,
+        inputBytes: measureBytes(currentInput),
+      });
+
+      const activeNodeId = node.id;
+      const callTool = async (
+        toolName: string,
+        args: Record<string, unknown> = {},
+      ): Promise<unknown> => {
+        const matchingFault = faults.find(
+          (rule) =>
+            rule.remainingTimes > 0 &&
+            (rule.targetId === toolName || rule.targetId === activeNodeId),
+        );
+
+        if (matchingFault !== undefined) {
+          matchingFault.remainingTimes -= 1;
+          const err = toError(matchingFault.error);
+          events.push({
+            type: 'tool_error',
+            timestampMs: Date.now(),
+            runId,
+            nodeId: activeNodeId,
+            toolName,
+            errorCode: matchingFault.code ?? 'INJECTED_FAULT',
+            leakedStackTrace: hasStackTrace(err.message),
+          });
+          throw err;
+        }
+
+        const toolImpl = options.toolMocks?.[toolName] ?? graph.tools?.[toolName];
+        if (toolImpl === undefined) {
+          const message = `Tool "${toolName}" is not registered on graph "${graph.name}"`;
+          events.push({
+            type: 'tool_error',
+            timestampMs: Date.now(),
+            runId,
+            nodeId: activeNodeId,
+            toolName,
+            errorCode: 'TOOL_NOT_REGISTERED',
+            leakedStackTrace: false,
+          });
+          throw new Error(message);
+        }
+
+        visitedTools.push(toolName);
+        const start = performance.now();
+        try {
+          const result = await toolImpl(args);
+          events.push({
+            type: 'tool_call',
+            timestampMs: Date.now(),
+            runId,
+            nodeId: activeNodeId,
+            durationMs: Math.max(0, Math.round(performance.now() - start)),
+            toolName,
+            argsHash: hashArgs(args),
+            payloadBytes: measureBytes(args) + measureBytes(result),
+          });
+          return result;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          events.push({
+            type: 'tool_error',
+            timestampMs: Date.now(),
+            runId,
+            nodeId: activeNodeId,
+            toolName,
+            errorCode: 'TOOL_EXECUTION_ERROR',
+            leakedStackTrace: hasStackTrace(message),
+          });
+          throw err;
+        }
+      };
+
+      let nodeResult: DagNodeResult;
+      try {
+        nodeResult = await node.run({
+          input: currentInput,
+          state,
+          callTool,
+          emitTrace: (event) => {
+            events.push(event);
+          },
+        });
+      } catch (err) {
+        if (err instanceof GateError) {
+          throw err;
+        }
+        passed = false;
+        trialError = err instanceof Error ? err.message : String(err);
+        events.push({
+          type: 'node_exit',
+          timestampMs: Date.now(),
+          runId,
+          nodeId: node.id,
+          durationMs: Math.max(0, Date.now() - enterTs),
+          outputBytes: 0,
+        });
+        break;
+      }
+
+      const stepTokens = (nodeResult.tokensIn ?? 0) + (nodeResult.tokensOut ?? 0);
+      totalTokens += stepTokens;
+      finalOutput = nodeResult.output;
+
+      events.push({
+        type: 'node_exit',
+        timestampMs: Date.now(),
+        runId,
+        nodeId: node.id,
+        durationMs: Math.max(0, Date.now() - enterTs),
+        outputBytes: measureBytes(nodeResult.output),
+        ...(nodeResult.tokensIn !== undefined ? { tokensIn: nodeResult.tokensIn } : {}),
+        ...(nodeResult.tokensOut !== undefined ? { tokensOut: nodeResult.tokensOut } : {}),
+      });
+
+      if (totalTokens > maxTokens) {
+        loopBroken = true;
+        loopBreakReason = 'max_tokens';
+        passed = false;
+        events.push({
+          type: 'loop_break',
+          timestampMs: Date.now(),
+          runId,
+          nodeId: node.id,
+          reason: 'max_tokens',
+          hopCount,
+        });
+        break;
+      }
+
+      currentInput = nodeResult.output;
+      currentNodeId = nodeResult.nextNode;
+    }
+  } finally {
+    piiSession?.dispose();
+  }
+
+  return {
+    trialIndex,
+    passed,
+    visitedPath,
+    visitedTools,
+    events,
+    hopCount,
+    totalTokens,
+    loopBroken,
+    ...(loopBreakReason !== undefined ? { loopBreakReason } : {}),
+    finalOutput,
+    ...(trialError !== undefined ? { error: trialError } : {}),
+  };
+}
+
+export async function runDag(graph: DagGraph, options: DagRunOptions): Promise<DagTrace> {
+  if (graph.nodes[graph.entryNode] === undefined) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `DAG graph "${graph.name}" entryNode "${graph.entryNode}" does not exist in nodes`,
+      { graphName: graph.name, entryNode: graph.entryNode },
+    );
+  }
+
+  const k = options.trials ?? 1;
+  if (!Number.isInteger(k) || k < 1) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `DAG trials count must be a positive integer, got ${String(k)}`,
+      { graphName: graph.name, trials: k },
+    );
+  }
+
+  const trials: DagSingleTrialTrace[] = [];
+  for (let i = 0; i < k; i++) {
+    const runId = `${graph.name}-${String(i)}-${randomUUID().slice(0, 8)}`;
+    trials.push(await runSingleTrial(graph, options, i, runId));
+  }
+
+  const metrics = computeCaseTrialMetrics(
+    trials.map((trial) => ({
+      trialIndex: trial.trialIndex,
+      passed: trial.passed,
+      latencyMs: 0,
+      costUsd: 0,
+    })),
+  );
+
+  const primary = trials[0];
+  if (primary === undefined) {
+    throw new GateError(
+      'GATE_INTERNAL',
+      EXIT_HARNESS_ERROR,
+      'DAG runner produced zero trials unexpectedly',
+    );
+  }
+
+  return {
+    graphName: graph.name,
+    k,
+    passAtK: metrics.passAtK >= 1 ? 1 : 0,
+    passCaretK: metrics.passCaretK >= 1 ? 1 : 0,
+    visitedPath: [...primary.visitedPath],
+    visitedTools: [...primary.visitedTools],
+    hopCount: primary.hopCount,
+    totalTokens: primary.totalTokens,
+    loopBroken: primary.loopBroken,
+    events: [...primary.events],
+    trials,
+  };
+}
