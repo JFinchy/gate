@@ -1,4 +1,19 @@
 export { createMcpHarness } from './harness.js';
+export {
+  DefaultRegexPiiScanner,
+  getDefaultPiiScanner,
+  setDefaultPiiScanner,
+} from './detectors/pii.js';
+export {
+  scanPromptInjection,
+  type PromptInjectionFinding,
+} from './detectors/prompt-injection.js';
+export { estimateTokens } from './detectors/tokens.js';
+export {
+  gateMcpMatchers,
+  type JsonSchemaSubset,
+  type MatcherResult,
+} from './matchers.js';
 export type {
   McpContentBlock,
   McpFrameRecord,

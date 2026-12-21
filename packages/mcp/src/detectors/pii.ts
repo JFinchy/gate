@@ -1,0 +1,208 @@
+import { randomUUID } from 'node:crypto';
+import {
+  EXIT_ASSERTION_FAILURE,
+  GateError,
+  type PiiFinding,
+  type PiiScanner,
+  type PiiSession,
+  type RedactResult,
+} from '@gate/core';
+
+const MAX_DEPTH = 32;
+
+interface PatternRule {
+  entityType: string;
+  regex: RegExp;
+  validate?: (match: string) => boolean;
+}
+
+function passesLuhn(raw: string): boolean {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 16) {
+    return false;
+  }
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    const ch = digits[i];
+    if (ch === undefined) {
+      return false;
+    }
+    let digit = Number.parseInt(ch, 10);
+    if (Number.isNaN(digit)) {
+      return false;
+    }
+    if (shouldDouble) {
+      digit *= 2;
+      if (digit > 9) {
+        digit -= 9;
+      }
+    }
+    sum += digit;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+const PII_RULES: readonly PatternRule[] = [
+  {
+    entityType: 'EMAIL',
+    regex: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+  },
+  {
+    entityType: 'SSN',
+    regex: /\b\d{3}-\d{2}-\d{4}\b/g,
+  },
+  {
+    entityType: 'API_KEY',
+    regex: /\b(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b/g,
+  },
+  {
+    entityType: 'CREDIT_CARD',
+    regex: /\b(?:\d[ -]?){12,15}\d\b/g,
+    validate: passesLuhn,
+  },
+  {
+    entityType: 'PHONE',
+    regex: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g,
+  },
+];
+
+class InMemoryPiiSession implements PiiSession {
+  readonly sessionId = randomUUID();
+  disposed = false;
+  readonly counters = new Map<string, number>();
+  readonly valueToToken = new Map<string, string>();
+  readonly tokenToValue = new Map<string, string>();
+
+  get tokenCount(): number {
+    return this.tokenToValue.size;
+  }
+
+  getOrCreateToken(entityType: string, rawValue: string): string {
+    const key = `${entityType}\0${rawValue}`;
+    const existing = this.valueToToken.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const nextNum = (this.counters.get(entityType) ?? 0) + 1;
+    this.counters.set(entityType, nextNum);
+    const token = `[${entityType}_${nextNum}]`;
+    this.valueToToken.set(key, token);
+    this.tokenToValue.set(token, rawValue);
+    return token;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.counters.clear();
+    this.valueToToken.clear();
+    this.tokenToValue.clear();
+  }
+}
+
+function redactString(
+  input: string,
+  path: string,
+  session: InMemoryPiiSession,
+  findings: PiiFinding[],
+): string {
+  let output = input;
+  for (const rule of PII_RULES) {
+    const regex = new RegExp(rule.regex.source, rule.regex.flags);
+    output = output.replace(regex, (matched) => {
+      if (rule.validate !== undefined && !rule.validate(matched)) {
+        return matched;
+      }
+      const token = session.getOrCreateToken(rule.entityType, matched);
+      findings.push({
+        entityType: rule.entityType,
+        path,
+        redactedToken: token,
+      });
+      return token;
+    });
+  }
+  return output;
+}
+
+function walkAndRedact(
+  value: unknown,
+  path: string,
+  session: InMemoryPiiSession,
+  findings: PiiFinding[],
+  seen: WeakSet<object>,
+  depth: number,
+): unknown {
+  if (depth > MAX_DEPTH || value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return redactString(value, path, session, findings);
+  }
+  if (typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item, idx) =>
+      walkAndRedact(item, `${path}[${idx}]`, session, findings, seen, depth + 1),
+    );
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = walkAndRedact(propVal, `${path}.${key}`, session, findings, seen, depth + 1);
+  }
+  return out;
+}
+
+const TOKEN_SCAN_RE = /\[[A-Z0-9_]+_\d+\]/g;
+
+export class DefaultRegexPiiScanner implements PiiScanner {
+  scan(payload: unknown): PiiFinding[] {
+    const result = this.redact(payload);
+    try {
+      return result.findings;
+    } finally {
+      result.session.dispose();
+    }
+  }
+
+  redact<T>(payload: T): RedactResult<T> {
+    const session = new InMemoryPiiSession();
+    const findings: PiiFinding[] = [];
+    const seen = new WeakSet<object>();
+    const redacted = walkAndRedact(payload, '$', session, findings, seen, 0) as T;
+    return {
+      redacted,
+      findings,
+      session,
+    };
+  }
+
+  rehydrate(text: string, session: PiiSession): string {
+    if (!(session instanceof InMemoryPiiSession) || session.disposed) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_ASSERTION_FAILURE,
+        'Cannot rehydrate text: PII session is invalid or already disposed',
+      );
+    }
+    return text.replace(TOKEN_SCAN_RE, (token) => session.tokenToValue.get(token) ?? token);
+  }
+}
+
+let activeDefaultPiiScanner: PiiScanner = new DefaultRegexPiiScanner();
+
+export function getDefaultPiiScanner(): PiiScanner {
+  return activeDefaultPiiScanner;
+}
+
+export function setDefaultPiiScanner(scanner: PiiScanner): void {
+  activeDefaultPiiScanner = scanner;
+}
