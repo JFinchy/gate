@@ -26,6 +26,9 @@ importers:
 
   examples/order-support-demo:
     dependencies:
+      '@gate/bench':
+        specifier: workspace:*
+        version: link:../../packages/bench
       '@gate/core':
         specifier: workspace:*
         version: link:../../packages/core
