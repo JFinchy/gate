@@ -1,0 +1,18 @@
+{
+  "name": "@gate/order-support-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "tsx run-demo.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gate/core": "workspace:*",
+    "@gate/mcp": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2"
+  }
+}

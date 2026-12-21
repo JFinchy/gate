@@ -1,14 +1,14 @@
 ---
 # nixie-0gjn
 title: S5.1 — Demo Workspace & Flawed MCP Server
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - sprint-5
     - demo
 created_at: 2026-12-21T04:21:03Z
-updated_at: 2026-12-21T04:21:03Z
+updated_at: 2026-12-21T12:25:05Z
 parent: nixie-ht0p
 blocked_by:
     - nixie-gp8b
