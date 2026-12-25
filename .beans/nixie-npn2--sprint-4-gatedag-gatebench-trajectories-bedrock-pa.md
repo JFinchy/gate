@@ -1,7 +1,7 @@
 ---
 # nixie-npn2
 title: 'Sprint 4: @gate/dag & @gate/bench — Trajectories & Bedrock Pareto'
-status: todo
+status: completed
 type: epic
 priority: high
 tags:
@@ -9,7 +9,7 @@ tags:
     - dag
     - bench
 created_at: 2026-12-21T04:20:27Z
-updated_at: 2026-12-21T04:20:27Z
+updated_at: 2026-12-21T06:13:51Z
 ---
 
 Detailed implementation specs and sub-agent briefs live in docs/plans/sprint-4-dag-bench.md, ARCHITECTURE.md, and BACKLOG.md.

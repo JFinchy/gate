@@ -9,9 +9,14 @@ export declare class ExternalObject<T> {
     [K: symbol]: T
   }
 }
+export interface SegmentExclusion {
+  segmentIndex: number
+  keys: Array<string>
+}
 export interface SensitiveRule {
   path: Array<string>
   entityType: string
+  exclusions?: Array<SegmentExclusion>
 }
 export interface NativeFinding {
   entityType: string
@@ -27,6 +32,7 @@ export interface NativeRedactOutput {
 }
 export declare function piiEngineVersion(): string
 export declare function redactJson(jsonStr: string, rules: Array<SensitiveRule>): NativeRedactOutput
+export declare function scanJson(jsonStr: string, rules: Array<SensitiveRule>): Array<NativeFinding>
 export declare function rehydrateText(text: string, handle: ExternalObject<SessionInner>): string
 export declare function disposeSession(handle: ExternalObject<SessionInner>): void
 export declare function sessionTokenCount(handle: ExternalObject<SessionInner>): number

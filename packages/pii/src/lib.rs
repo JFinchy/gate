@@ -6,10 +6,19 @@ use std::sync::Mutex;
 
 use napi::bindgen_prelude::External;
 use napi_derive::napi;
+use zeroize::Zeroize;
 
-pub use rules::{NativeFinding, SensitiveRule};
+pub use rules::{NativeFinding, SegmentExclusion, SensitiveRule};
 use session::SessionInner;
-use walker::redact_value;
+use walker::{redact_value, scan_value};
+
+struct ZeroizeStringGuard(String);
+
+impl Drop for ZeroizeStringGuard {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 #[napi(object)]
 pub struct NativeRedactOutput {
@@ -27,7 +36,8 @@ pub fn pii_engine_version() -> String {
 
 #[napi]
 pub fn redact_json(json_str: String, rules: Vec<SensitiveRule>) -> napi::Result<NativeRedactOutput> {
-    let mut value: serde_json::Value = serde_json::from_str(&json_str).map_err(|err| {
+    let json_guard = ZeroizeStringGuard(json_str);
+    let mut value: serde_json::Value = serde_json::from_str(&json_guard.0).map_err(|err| {
         napi::Error::from_reason(format!("GATE_PII_FAIL_CLOSED: invalid JSON payload: {err}"))
     })?;
 
@@ -52,6 +62,19 @@ pub fn redact_json(json_str: String, rules: Vec<SensitiveRule>) -> napi::Result<
         token_count,
         handle,
     })
+}
+
+#[napi]
+pub fn scan_json(json_str: String, rules: Vec<SensitiveRule>) -> napi::Result<Vec<NativeFinding>> {
+    let json_guard = ZeroizeStringGuard(json_str);
+    let mut value: serde_json::Value = serde_json::from_str(&json_guard.0).map_err(|err| {
+        napi::Error::from_reason(format!("GATE_PII_FAIL_CLOSED: invalid JSON payload: {err}"))
+    })?;
+
+    let mut session = SessionInner::new();
+    let result = scan_value(&mut value, &rules, &mut session).map_err(napi::Error::from_reason);
+    session.dispose();
+    result
 }
 
 #[napi]
@@ -86,9 +109,9 @@ mod tests {
     use serde_json::json;
 
     use super::pii_engine_version;
-    use crate::rules::SensitiveRule;
+    use crate::rules::{SegmentExclusion, SensitiveRule};
     use crate::session::SessionInner;
-    use crate::walker::redact_value;
+    use crate::walker::{redact_value, scan_value};
 
     #[test]
     fn reports_crate_version() {
@@ -113,14 +136,17 @@ mod tests {
             SensitiveRule {
                 path: vec!["customer".into(), "fullName".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["customer".into(), "email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["contacts".into(), "*".into(), "email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
         ];
 
@@ -153,10 +179,12 @@ mod tests {
             SensitiveRule {
                 path: vec!["first".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["second".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
         ];
         let mut session = SessionInner::new();
@@ -181,9 +209,122 @@ mod tests {
         let bad_rules = vec![SensitiveRule {
             path: vec!["customer".into()],
             entity_type: "EMAIL".into(),
+            exclusions: None,
         }];
         let mut fresh = SessionInner::new();
         let err = redact_value(&mut container_payload, &bad_rules, &mut fresh).unwrap_err();
         assert!(err.contains("GATE_PII_FAIL_CLOSED"));
+    }
+
+    #[test]
+    fn redact_never_skips_spoofed_tokens_and_prevents_cross_field_leak() {
+        let mut payload = json!({
+            "fullName": "[EMAIL_1]",
+            "email": "victim@example.com"
+        });
+        let rules = vec![
+            SensitiveRule {
+                path: vec!["fullName".into()],
+                entity_type: "PERSON".into(),
+                exclusions: None,
+            },
+            SensitiveRule {
+                path: vec!["email".into()],
+                entity_type: "EMAIL".into(),
+                exclusions: None,
+            },
+        ];
+        let mut session = SessionInner::new();
+        let findings = redact_value(&mut payload, &rules, &mut session).expect("should redact");
+
+        assert_eq!(payload["fullName"], "[PERSON_1]");
+        assert_eq!(payload["email"], "[EMAIL_1]");
+        assert_eq!(findings.len(), 2);
+
+        let restored = session
+            .rehydrate_str("Name=[PERSON_1], Email=[EMAIL_1]")
+            .expect("should rehydrate");
+        assert_eq!(restored, "Name=[EMAIL_1], Email=victim@example.com");
+
+        // scan_value skips exact entity tokens (idempotent) but flags cross-entity spoofs.
+        let mut already_redacted = json!({
+            "fullName": "[PERSON_1]",
+            "email": "[EMAIL_1]"
+        });
+        let mut s1 = SessionInner::new();
+        assert!(scan_value(&mut already_redacted, &rules, &mut s1)
+            .unwrap()
+            .is_empty());
+
+        let mut spoofed = json!({
+            "fullName": "[EMAIL_1]",
+            "email": "[EMAIL_1]"
+        });
+        let mut s2 = SessionInner::new();
+        let spoof_findings = scan_value(&mut spoofed, &rules, &mut s2).unwrap();
+        assert_eq!(spoof_findings.len(), 1);
+        assert_eq!(spoof_findings[0].path, "$.fullName");
+    }
+
+    #[test]
+    fn supports_union_leaf_vs_container_rules_and_validates_entity_type() {
+        let rules = vec![
+            SensitiveRule {
+                path: vec!["contact".into()],
+                entity_type: "EMAIL".into(),
+                exclusions: None,
+            },
+            SensitiveRule {
+                path: vec!["contact".into(), "email".into()],
+                entity_type: "EMAIL".into(),
+                exclusions: None,
+            },
+        ];
+        let mut obj_payload = json!({
+            "contact": { "email": "alice@example.com" }
+        });
+        let mut session = SessionInner::new();
+        let findings = redact_value(&mut obj_payload, &rules, &mut session).expect("should walk object branch");
+        assert_eq!(obj_payload["contact"]["email"], "[EMAIL_1]");
+        assert_eq!(findings.len(), 1);
+
+        let mut bad_entity_payload = json!({ "email": "a@b.com" });
+        let bad_entity_rules = vec![SensitiveRule {
+            path: vec!["email".into()],
+            entity_type: "EMAIL[1]".into(),
+            exclusions: None,
+        }];
+        let mut s2 = SessionInner::new();
+        assert!(redact_value(&mut bad_entity_payload, &bad_entity_rules, &mut s2).is_err());
+
+        let lower_entity_rules = vec![SensitiveRule {
+            path: vec!["email".into()],
+            entity_type: "email".into(),
+            exclusions: None,
+        }];
+        assert!(redact_value(&mut bad_entity_payload, &lower_entity_rules, &mut s2).is_err());
+    }
+
+    #[test]
+    fn catchall_exclusions_skip_explicit_keys_and_redact_extra_keys() {
+        let mut payload = json!({
+            "id": "ord_1",
+            "meta": { "note": "keep me" },
+            "extra": "secret value"
+        });
+        let rules = vec![SensitiveRule {
+            path: vec!["*".into()],
+            entity_type: "PII".into(),
+            exclusions: Some(vec![SegmentExclusion {
+                segment_index: 0,
+                keys: vec!["id".into(), "meta".into()],
+            }]),
+        }];
+        let mut session = SessionInner::new();
+        let findings = redact_value(&mut payload, &rules, &mut session).expect("should skip explicit keys");
+        assert_eq!(payload["id"], "ord_1");
+        assert_eq!(payload["meta"]["note"], "keep me");
+        assert_eq!(payload["extra"], "[PII_1]");
+        assert_eq!(findings.len(), 1);
     }
 }

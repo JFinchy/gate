@@ -46,6 +46,10 @@ function passesLuhn(raw: string): boolean {
 
 const PII_RULES: readonly PatternRule[] = [
   {
+    entityType: 'API_KEY',
+    regex: /\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b/g,
+  },
+  {
     entityType: 'EMAIL',
     regex: /\b[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}\b/g,
   },
@@ -54,17 +58,13 @@ const PII_RULES: readonly PatternRule[] = [
     regex: /\b\d{3}-\d{2}-\d{4}\b/g,
   },
   {
-    entityType: 'API_KEY',
-    regex: /\b(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b/g,
-  },
-  {
     entityType: 'CREDIT_CARD',
     regex: /\b(?:\d[ -]?){12,15}\d\b/g,
     validate: passesLuhn,
   },
   {
     entityType: 'PHONE',
-    regex: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g,
+    regex: /(?<!\w)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/g,
   },
 ];
 
@@ -131,10 +131,17 @@ function walkAndRedact(
   path: string,
   session: InMemoryPiiSession,
   findings: PiiFinding[],
-  seen: WeakSet<object>,
+  ancestors: WeakSet<object>,
   depth: number,
 ): unknown {
-  if (depth > MAX_DEPTH || value === null || value === undefined) {
+  if (depth > MAX_DEPTH) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_ASSERTION_FAILURE,
+      `PII scanner exceeded max traversal depth (${MAX_DEPTH}) at "${path}"`,
+    );
+  }
+  if (value === null || value === undefined) {
     return value;
   }
   if (typeof value === 'string') {
@@ -143,22 +150,97 @@ function walkAndRedact(
   if (typeof value !== 'object') {
     return value;
   }
-  if (seen.has(value)) {
-    return value;
-  }
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item, idx) =>
-      walkAndRedact(item, `${path}[${idx}]`, session, findings, seen, depth + 1),
+  if (ancestors.has(value)) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_ASSERTION_FAILURE,
+      `Circular reference detected during PII redaction at "${path}"`,
     );
   }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item, idx) =>
+        walkAndRedact(item, `${path}[${idx}]`, session, findings, ancestors, depth + 1),
+      );
+    }
 
-  const out: Record<string, unknown> = {};
-  for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = walkAndRedact(propVal, `${path}.${key}`, session, findings, seen, depth + 1);
+    if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+      const decoded = Buffer.from(value).toString('utf8');
+      return redactString(decoded, `${path}[bytes]`, session, findings);
+    }
+
+    if (value instanceof Map) {
+      const out = new Map<unknown, unknown>();
+      let idx = 0;
+      for (const [k, v] of value.entries()) {
+        const redactedKey = walkAndRedact(
+          k,
+          `${path}.[mapKey:${idx}]`,
+          session,
+          findings,
+          ancestors,
+          depth + 1,
+        );
+        const redactedVal = walkAndRedact(
+          v,
+          `${path}.[mapVal:${idx}]`,
+          session,
+          findings,
+          ancestors,
+          depth + 1,
+        );
+        out.set(redactedKey, redactedVal);
+        idx += 1;
+      }
+      return out;
+    }
+
+    if (value instanceof Set) {
+      const out = new Set<unknown>();
+      let idx = 0;
+      for (const item of value.values()) {
+        out.add(walkAndRedact(item, `${path}[${idx}]`, session, findings, ancestors, depth + 1));
+        idx += 1;
+      }
+      return out;
+    }
+
+    if (value instanceof Error) {
+      const out: Record<string, unknown> = {
+        name: value.name,
+        message: redactString(value.message, `${path}.message`, session, findings),
+      };
+      for (const [key, propVal] of Object.entries(value as unknown as Record<string, unknown>)) {
+        const redactedKey = redactString(key, `${path}.[key]`, session, findings);
+        out[redactedKey] = walkAndRedact(
+          propVal,
+          `${path}.${redactedKey}`,
+          session,
+          findings,
+          ancestors,
+          depth + 1,
+        );
+      }
+      return out;
+    }
+
+    const out: Record<string, unknown> = {};
+    for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+      const redactedKey = redactString(key, `${path}.[key]`, session, findings);
+      out[redactedKey] = walkAndRedact(
+        propVal,
+        `${path}.${redactedKey}`,
+        session,
+        findings,
+        ancestors,
+        depth + 1,
+      );
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
   }
-  return out;
 }
 
 const TOKEN_SCAN_RE = /\[[A-Z0-9_]+_\d+\]/g;
@@ -197,12 +279,18 @@ export class DefaultRegexPiiScanner implements PiiScanner {
   }
 }
 
-let activeDefaultPiiScanner: PiiScanner = new DefaultRegexPiiScanner();
+const DEFAULT_SCANNER_SYMBOL = Symbol.for('@gate/mcp/defaultPiiScanner');
+const globalScannerStore = globalThis as Record<symbol, PiiScanner | undefined>;
 
 export function getDefaultPiiScanner(): PiiScanner {
-  return activeDefaultPiiScanner;
+  let scanner = globalScannerStore[DEFAULT_SCANNER_SYMBOL];
+  if (scanner === undefined) {
+    scanner = new DefaultRegexPiiScanner();
+    globalScannerStore[DEFAULT_SCANNER_SYMBOL] = scanner;
+  }
+  return scanner;
 }
 
 export function setDefaultPiiScanner(scanner: PiiScanner): void {
-  activeDefaultPiiScanner = scanner;
+  globalScannerStore[DEFAULT_SCANNER_SYMBOL] = scanner;
 }

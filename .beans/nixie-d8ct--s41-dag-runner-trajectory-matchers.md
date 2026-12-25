@@ -1,14 +1,14 @@
 ---
 # nixie-d8ct
 title: S4.1 — DAG Runner & Trajectory Matchers
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-4
     - dag
 created_at: 2026-12-21T04:20:36Z
-updated_at: 2026-12-21T04:20:36Z
+updated_at: 2026-12-21T06:08:48Z
 parent: nixie-npn2
 blocked_by:
     - nixie-qqql

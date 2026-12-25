@@ -60,6 +60,11 @@ describe('@gate/core trial math', () => {
     expect(input).toEqual(snapshot);
     expect(computePercentile([], 95)).toBe(0);
     expect(() => computePercentile(input, 0)).toThrowError(GateError);
+    expect(() => computePercentile([10, Number.NaN, 30], 95)).toThrowError(GateError);
+    const oneToHundred = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(computePercentile(oneToHundred, 14)).toBe(14);
+    expect(computePercentile(oneToHundred, 7)).toBe(7);
+    expect(computePercentile(oneToHundred, 28)).toBe(28);
   });
 
   it('summarizes an eval run into slices, clusters, p95 latency, and cost per 1k runs', () => {
@@ -154,6 +159,32 @@ describe('@gate/core trial math', () => {
               { trialIndex: 0, passed: true, latencyMs: 10, costUsd: 0 },
               { trialIndex: 1, passed: true, latencyMs: 10, costUsd: 0 },
             ],
+          },
+        ],
+      }),
+    ).toThrowError(GateError);
+    expect(() =>
+      summarizeEvalRun({
+        suiteName: 's',
+        results: [
+          {
+            caseId: 'c1',
+            tags: [],
+            critical: false,
+            trials: [{ trialIndex: 0, passed: true, latencyMs: -5, costUsd: 0 }],
+          },
+        ],
+      }),
+    ).toThrowError(GateError);
+    expect(() =>
+      summarizeEvalRun({
+        suiteName: 's',
+        results: [
+          {
+            caseId: 'c1',
+            tags: [],
+            critical: false,
+            trials: [{ trialIndex: 0, passed: true, latencyMs: 10, costUsd: Number.NaN }],
           },
         ],
       }),

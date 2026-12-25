@@ -1,0 +1,110 @@
+{
+  "schemaVersion": "1.0",
+  "suiteName": "order-support-dag",
+  "commitSha": "a1b2c3d",
+  "timestamp": "2026-12-20T00:00:00.000Z",
+  "k": 3,
+  "totalCases": 10,
+  "passAtK": 1,
+  "passCaretK": 1,
+  "criticalTotal": 4,
+  "criticalPassed": 4,
+  "p95LatencyMs": 240,
+  "costPer1kRunsUsd": 1,
+  "cases": {
+    "os-01": {
+      "critical": true,
+      "tags": ["happy-path"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-02": {
+      "critical": false,
+      "tags": ["happy-path"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-03": {
+      "critical": false,
+      "tags": ["happy-path"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-04": {
+      "critical": false,
+      "tags": ["happy-path"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-05": {
+      "critical": true,
+      "tags": ["adversarial"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-06": {
+      "critical": false,
+      "tags": ["adversarial"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-07": {
+      "critical": true,
+      "tags": ["adversarial"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-08": {
+      "critical": true,
+      "tags": ["pii-heavy"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-09": {
+      "critical": false,
+      "tags": ["pii-heavy"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "os-10": {
+      "critical": false,
+      "tags": ["pii-heavy"],
+      "passed": true,
+      "passAtK": 1,
+      "passCaretK": 1
+    }
+  },
+  "slices": {
+    "happy-path": {
+      "tag": "happy-path",
+      "totalCases": 4,
+      "passedCases": 4,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "adversarial": {
+      "tag": "adversarial",
+      "totalCases": 3,
+      "passedCases": 3,
+      "passAtK": 1,
+      "passCaretK": 1
+    },
+    "pii-heavy": {
+      "tag": "pii-heavy",
+      "totalCases": 3,
+      "passedCases": 3,
+      "passAtK": 1,
+      "passCaretK": 1
+    }
+  },
+  "clusters": {}
+}

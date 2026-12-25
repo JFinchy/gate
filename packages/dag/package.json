@@ -1,0 +1,37 @@
+{
+  "name": "@gate/dag",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": ["./dist/vitest.mjs", "./dist/vitest.cjs"],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./vitest": {
+      "types": "./dist/vitest.d.ts",
+      "import": "./dist/vitest.mjs",
+      "require": "./dist/vitest.cjs"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gate/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "vitest": "^3.0.5"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  }
+}

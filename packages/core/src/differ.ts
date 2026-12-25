@@ -6,7 +6,7 @@ import {
   GatePolicySchema,
   type SliceDiff,
 } from './contracts/baseline.js';
-import { EXIT_ASSERTION_FAILURE, EXIT_PASS } from './errors.js';
+import { EXIT_ASSERTION_FAILURE, EXIT_HARNESS_ERROR, EXIT_PASS, GateError } from './errors.js';
 
 export const FLOAT_EPSILON = 1e-9;
 
@@ -17,8 +17,11 @@ function formatPercent(ratio: number): string {
 }
 
 function formatSignedPercentDelta(deltaRatio: number): string {
+  if (Number.isNaN(deltaRatio)) {
+    return 'NaN%';
+  }
   if (!Number.isFinite(deltaRatio)) {
-    return '+inf%';
+    return deltaRatio < 0 ? '-inf%' : '+inf%';
   }
   const pct = deltaRatio * 100;
   const rounded = Math.abs(pct) < 1e-9 ? 0 : pct;
@@ -41,15 +44,72 @@ function computeRelativeDelta(currentVal: number, baselineVal: number): number {
   return currentVal > 0 ? Number.POSITIVE_INFINITY : 0;
 }
 
+function assertFiniteSummaryMetrics(summary: EvalSummary, label: string): void {
+  if (!Number.isInteger(summary.k) || summary.k < 1) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `${label} summary has invalid trial count k: ${String(summary.k)}`,
+    );
+  }
+  const nonNegativeFields: ReadonlyArray<[string, number]> = [
+    ['totalCases', summary.totalCases],
+    ['criticalTotal', summary.criticalTotal],
+    ['criticalPassed', summary.criticalPassed],
+    ['p95LatencyMs', summary.p95LatencyMs],
+    ['costPer1kRunsUsd', summary.costPer1kRunsUsd],
+  ];
+  for (const [name, value] of nonNegativeFields) {
+    if (!Number.isFinite(value) || value < 0) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `${label} summary metric "${name}" must be a finite non-negative number, got ${String(value)}`,
+      );
+    }
+  }
+  const ratioFields: ReadonlyArray<[string, number]> = [
+    ['passAtK', summary.passAtK],
+    ['passCaretK', summary.passCaretK],
+  ];
+  for (const [name, value] of ratioFields) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `${label} summary metric "${name}" must be finite in [0, 1], got ${String(value)}`,
+      );
+    }
+  }
+}
+
 export function diffBaseline(
   current: EvalSummary,
   baseline: EvalSummary,
   policy?: Partial<GatePolicy>,
 ): BaselineDiffResult {
-  const resolved = GatePolicySchema.parse({
+  assertFiniteSummaryMetrics(current, 'current');
+  assertFiniteSummaryMetrics(baseline, 'baseline');
+
+  if (current.k !== baseline.k) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Cannot diff summaries with mismatched trial counts: current.k=${current.k}, baseline.k=${baseline.k}`,
+      { currentK: current.k, baselineK: baseline.k },
+    );
+  }
+
+  const parsedPolicy = GatePolicySchema.safeParse({
     ...DEFAULT_GATE_POLICY,
     ...policy,
   });
+  if (!parsedPolicy.success) {
+    throw new GateError('GATE_SCHEMA_INVALID', EXIT_HARNESS_ERROR, 'Invalid gate policy', {
+      issues: parsedPolicy.error.issues,
+    });
+  }
+  const resolved = parsedPolicy.data;
 
   const gates: GateCheckResult[] = [];
 
@@ -76,8 +136,13 @@ export function diffBaseline(
     if (!currCase.critical || currCase.passed) {
       continue;
     }
-    const baseCase = baseline.cases[caseId];
+    const baseCase = Object.hasOwn(baseline.cases, caseId) ? baseline.cases[caseId] : undefined;
     if (baseCase === undefined || baseCase.passed) {
+      criticalRegressions.push(caseId);
+    }
+  }
+  for (const [caseId, baseCase] of Object.entries(baseline.cases)) {
+    if (baseCase.critical && baseCase.passed && !Object.hasOwn(current.cases, caseId)) {
       criticalRegressions.push(caseId);
     }
   }
@@ -160,8 +225,23 @@ export function diffBaseline(
   );
 
   for (const [tag, threshold] of thresholdEntries) {
-    const currSlice = current.slices[tag];
-    const baseSlice = baseline.slices[tag];
+    const currSlice = Object.hasOwn(current.slices, tag) ? current.slices[tag] : undefined;
+    const baseSlice = Object.hasOwn(baseline.slices, tag) ? baseline.slices[tag] : undefined;
+
+    if (currSlice !== undefined && !Number.isFinite(currSlice.passCaretK)) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Current slice "${tag}" has non-finite passCaretK: ${String(currSlice.passCaretK)}`,
+      );
+    }
+    if (baseSlice !== undefined && !Number.isFinite(baseSlice.passCaretK)) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Baseline slice "${tag}" has non-finite passCaretK: ${String(baseSlice.passCaretK)}`,
+      );
+    }
 
     if (currSlice === undefined) {
       sliceGateFailures.set(tag, false);
@@ -222,8 +302,8 @@ export function diffBaseline(
   const sliceDiffs: SliceDiff[] = Object.keys(current.slices)
     .sort((a, b) => a.localeCompare(b))
     .map((tag) => {
-      const currSlice = current.slices[tag];
-      const baseSlice = baseline.slices[tag];
+      const currSlice = Object.hasOwn(current.slices, tag) ? current.slices[tag] : undefined;
+      const baseSlice = Object.hasOwn(baseline.slices, tag) ? baseline.slices[tag] : undefined;
       const currVal = currSlice?.passCaretK ?? 0;
       const baseVal = baseSlice?.passCaretK;
       return {

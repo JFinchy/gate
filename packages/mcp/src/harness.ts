@@ -7,7 +7,13 @@ import type {
   Transport,
   TransportSendOptions,
 } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage, MessageExtraInfo } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ErrorCode,
+  type JSONRPCMessage,
+  McpError,
+  type MessageExtraInfo,
+} from '@modelcontextprotocol/sdk/types.js';
+import { detectStackTrace } from './detectors/stack-trace.js';
 import type {
   McpContentBlock,
   McpFrameRecord,
@@ -43,12 +49,22 @@ function ensureProcessCleanupHooks(): void {
   }
   exitHooksRegistered = true;
   process.once('exit', killRemainingChildren);
-  process.once('SIGINT', () => {
+  const handleSigint = (): void => {
     killRemainingChildren();
-  });
-  process.once('SIGTERM', () => {
+    if (process.listenerCount('SIGINT') === 1) {
+      process.off('SIGINT', handleSigint);
+      process.kill(process.pid, 'SIGINT');
+    }
+  };
+  const handleSigterm = (): void => {
     killRemainingChildren();
-  });
+    if (process.listenerCount('SIGTERM') === 1) {
+      process.off('SIGTERM', handleSigterm);
+      process.kill(process.pid, 'SIGTERM');
+    }
+  };
+  process.on('SIGINT', handleSigint);
+  process.on('SIGTERM', handleSigterm);
 }
 
 function isPidAlive(pid: number): boolean {
@@ -96,9 +112,15 @@ async function terminatePid(pid: number): Promise<void> {
 }
 
 function isTimeoutError(err: unknown): boolean {
+  if (err instanceof McpError && err.code === ErrorCode.RequestTimeout) {
+    return true;
+  }
   if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') {
+      return true;
+    }
     const msg = err.message.toLowerCase();
-    return msg.includes('timed out') || msg.includes('timeout') || err.name === 'AbortError';
+    return msg.includes('request timed out');
   }
   return false;
 }
@@ -126,6 +148,7 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
   const runId = randomUUID();
   const stderrChunks: Buffer[] = [];
   let stderrByteCount = 0;
+  let totalStderrBytes = 0;
 
   const recordFrame = (direction: 'outbound' | 'inbound', payload: unknown): void => {
     const encoded = JSON.stringify(payload);
@@ -147,6 +170,13 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
     });
   };
 
+  const recordTraceEvent = (event: TraceEvent): void => {
+    if (traceEvents.length >= maxFrameHistory) {
+      traceEvents.shift();
+    }
+    traceEvents.push(event);
+  };
+
   let innerTransport: Transport;
   let stdioTransport: StdioClientTransport | undefined;
 
@@ -162,26 +192,57 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
     const stderrStream = stdioTransport.stderr;
     if (stderrStream !== null) {
       stderrStream.on('data', (chunk: Buffer | string) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
-        if (stderrByteCount >= maxStderrBytes) {
+        const buf = Buffer.isBuffer(chunk) ? Buffer.from(chunk) : Buffer.from(chunk, 'utf8');
+        if (maxStderrBytes <= 0 || buf.byteLength === 0) {
           return;
         }
-        const remaining = maxStderrBytes - stderrByteCount;
-        const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
-        stderrChunks.push(slice);
-        stderrByteCount += slice.byteLength;
+        totalStderrBytes += buf.byteLength;
+        if (buf.byteLength >= maxStderrBytes) {
+          stderrChunks.length = 0;
+          stderrChunks.push(Buffer.from(buf.subarray(buf.byteLength - maxStderrBytes)));
+          stderrByteCount = maxStderrBytes;
+          return;
+        }
+        stderrChunks.push(buf);
+        stderrByteCount += buf.byteLength;
+        while (stderrByteCount > maxStderrBytes && stderrChunks.length > 0) {
+          const oldest = stderrChunks[0];
+          if (oldest === undefined) {
+            break;
+          }
+          const excess = stderrByteCount - maxStderrBytes;
+          if (oldest.byteLength <= excess) {
+            stderrChunks.shift();
+            stderrByteCount -= oldest.byteLength;
+          } else {
+            stderrChunks[0] = Buffer.from(oldest.subarray(excess));
+            stderrByteCount -= excess;
+          }
+        }
       });
     }
     innerTransport = stdioTransport;
   } else {
-    const url = new URL(options.url);
+    let url: URL;
+    try {
+      url = new URL(options.url);
+    } catch (err) {
+      throw new GateError(
+        'GATE_MCP_SPAWN_FAILED',
+        EXIT_HARNESS_ERROR,
+        `Invalid MCP HTTP URL "${options.url}": ${err instanceof Error ? err.message : String(err)}`,
+        { transport: options.transport, url: options.url },
+        { cause: err },
+      );
+    }
     const httpOpts =
       options.headers !== undefined ? { requestInit: { headers: options.headers } } : undefined;
     innerTransport = new StreamableHTTPClientTransport(url, httpOpts);
   }
 
   let trackedPid: number | undefined;
-  let closed = false;
+  let childExited = false;
+  let closePromise: Promise<void> | undefined;
 
   const proxyTransport: Transport = {
     get sessionId(): string | undefined {
@@ -216,6 +277,7 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
   innerTransport.onclose = () => {
     if (trackedPid !== undefined && !isPidAlive(trackedPid)) {
       activeChildPids.delete(trackedPid);
+      childExited = true;
     }
     proxyTransport.onclose?.();
   };
@@ -225,19 +287,22 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
 
   const client = new Client({ name: 'gate-mcp-harness', version: '0.1.0' });
 
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
+  const close = (): Promise<void> => {
+    if (closePromise !== undefined) {
+      return closePromise;
     }
-    closed = true;
-    try {
-      await client.close();
-    } catch {
-      // Continue to process teardown even if transport close threw.
-    }
-    if (trackedPid !== undefined) {
-      await terminatePid(trackedPid);
-    }
+    closePromise = (async () => {
+      try {
+        await client.close();
+      } catch {
+        // Continue to process teardown even if transport close threw.
+      }
+      if (trackedPid !== undefined && !childExited) {
+        await terminatePid(trackedPid);
+        childExited = true;
+      }
+    })();
+    return closePromise;
   };
 
   try {
@@ -258,6 +323,16 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
   }
 
   const getStderr = (): string => Buffer.concat(stderrChunks).toString('utf8');
+  const getStderrCursor = (): number => totalStderrBytes;
+  const getStderrSince = (cursor: number): string => {
+    const deltaBytes = Math.max(0, totalStderrBytes - Math.max(0, cursor));
+    if (deltaBytes === 0 || stderrByteCount === 0) {
+      return '';
+    }
+    const clamped = Math.min(deltaBytes, stderrByteCount);
+    const tail = Buffer.concat(stderrChunks);
+    return tail.subarray(tail.byteLength - clamped).toString('utf8');
+  };
 
   return {
     get pid(): number | undefined {
@@ -286,6 +361,7 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
     },
     async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolCallResult> {
       const startedAt = performance.now();
+      const stderrCursor = getStderrCursor();
       const argsHash = serializeHash(args);
       try {
         const response = await client.callTool({ name, arguments: args }, undefined, {
@@ -309,9 +385,18 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
           payloadBytes,
         };
         const stepEvents: TraceEvent[] = [callEvent];
-        traceEvents.push(callEvent);
+        recordTraceEvent(callEvent);
+
+        const stderrText = getStderr();
+        const stderrDelta = getStderrSince(stderrCursor);
 
         if (isError) {
+          const errorText = [
+            ...content.map((b) =>
+              typeof b.text === 'string' ? b.text : (JSON.stringify(b) ?? ''),
+            ),
+            stderrDelta,
+          ].join('\n');
           const errEvent: TraceEvent = {
             timestampMs: Date.now(),
             runId,
@@ -320,10 +405,10 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
             type: 'tool_error',
             toolName: name,
             errorCode: 'MCP_TOOL_ERROR',
-            leakedStackTrace: false,
+            leakedStackTrace: detectStackTrace(errorText) !== undefined,
           };
           stepEvents.push(errEvent);
-          traceEvents.push(errEvent);
+          recordTraceEvent(errEvent);
         }
 
         return {
@@ -336,11 +421,14 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
           raw: response,
           latencyMs,
           payloadBytes,
-          stderr: getStderr(),
+          stderr: stderrText,
           traceEvents: stepEvents,
         };
       } catch (err) {
         const latencyMs = Math.max(0, performance.now() - startedAt);
+        const stderrText = getStderr();
+        const stderrDelta = getStderrSince(stderrCursor);
+        const serverErrText = `${err instanceof Error ? err.message : String(err)}\n${stderrDelta}`;
         const errEvent: TraceEvent = {
           timestampMs: Date.now(),
           runId,
@@ -349,16 +437,16 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
           type: 'tool_error',
           toolName: name,
           errorCode: isTimeoutError(err) ? 'GATE_MCP_TIMEOUT' : 'MCP_TRANSPORT_ERROR',
-          leakedStackTrace: false,
+          leakedStackTrace: detectStackTrace(serverErrText) !== undefined,
         };
-        traceEvents.push(errEvent);
+        recordTraceEvent(errEvent);
 
         if (isTimeoutError(err)) {
           throw new GateError(
             'GATE_MCP_TIMEOUT',
             EXIT_HARNESS_ERROR,
             `MCP callTool("${name}") timed out after ${timeoutMs}ms`,
-            { toolName: name, stderr: getStderr() },
+            { toolName: name, stderr: stderrText },
             { cause: err },
           );
         }
@@ -369,6 +457,8 @@ export async function createMcpHarness(options: McpHarnessOptions): Promise<McpH
       return [...frames];
     },
     getStderr,
+    getStderrCursor,
+    getStderrSince,
     getTraceEvents(): readonly TraceEvent[] {
       return [...traceEvents];
     },

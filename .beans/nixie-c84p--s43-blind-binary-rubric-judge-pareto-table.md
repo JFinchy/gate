@@ -1,14 +1,14 @@
 ---
 # nixie-c84p
 title: S4.3 — Blind Binary-Rubric Judge & Pareto Table
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - sprint-4
     - bench
 created_at: 2026-12-21T04:20:56Z
-updated_at: 2026-12-21T04:20:56Z
+updated_at: 2026-12-21T06:13:51Z
 parent: nixie-npn2
 blocked_by:
     - nixie-y8w3
