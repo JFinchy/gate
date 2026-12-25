@@ -309,5 +309,13 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
         raw: 'my-secret',
       }),
     ).toHaveLength(1);
+
+    const s4 = z.record(z.string(), z.string().describe('@sensitive:EMAIL'));
+    const s4Findings = createZodPiiFence(s4).scan({
+      content: [{ type: 'text', text: '{}' }],
+      structuredContent: { email: 'alice@example.com' },
+    });
+    expect(s4Findings).toHaveLength(1);
+    expect(s4Findings[0]?.path).toBe('structuredContent.email');
   });
 });

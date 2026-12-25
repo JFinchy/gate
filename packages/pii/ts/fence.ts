@@ -221,19 +221,32 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
 
     if (isMcpEnvelope(payload)) {
       const hasMcpContent = isMcpContentArray(payload.content);
-      const topLevelRules = hasMcpContent
-        ? rules
-            .filter((r) => !(r.path.length === 1 && r.path[0] === 'content'))
-            .map((r) => {
-              if (r.path.length === 1 && r.path[0] === '*') {
-                return {
-                  ...r,
-                  exclusions: [...(r.exclusions ?? []), { segmentIndex: 0, keys: ['content'] }],
-                };
-              }
-              return r;
-            })
-        : rules;
+      const hasStructuredContainer =
+        payload.structuredContent !== null && typeof payload.structuredContent === 'object';
+      const excludedEnvelopeKeys: string[] = [];
+      if (hasMcpContent) {
+        excludedEnvelopeKeys.push('content');
+      }
+      if (hasStructuredContainer) {
+        excludedEnvelopeKeys.push('structuredContent');
+      }
+      const topLevelRules =
+        excludedEnvelopeKeys.length > 0
+          ? rules
+              .filter((r) => !(r.path.length === 1 && hasMcpContent && r.path[0] === 'content'))
+              .map((r) => {
+                if (r.path.length === 1 && r.path[0] === '*') {
+                  return {
+                    ...r,
+                    exclusions: [
+                      ...(r.exclusions ?? []),
+                      { segmentIndex: 0, keys: excludedEnvelopeKeys },
+                    ],
+                  };
+                }
+                return r;
+              })
+          : rules;
 
       if (topLevelRules.length > 0) {
         findings.push(...scanValue(payload, topLevelRules));
