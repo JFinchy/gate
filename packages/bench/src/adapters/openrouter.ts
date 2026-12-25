@@ -38,8 +38,8 @@ const OpenRouterResponseSchema = z.object({
     .min(1),
   usage: z
     .object({
-      prompt_tokens: z.number().nullish(),
-      completion_tokens: z.number().nullish(),
+      prompt_tokens: z.number().int().nonnegative().nullish(),
+      completion_tokens: z.number().int().nonnegative().nullish(),
     })
     .nullish(),
 });

@@ -4,9 +4,15 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT_HARNESS_ERROR, GateError } from '@gate/core';
 
+export interface SegmentExclusion {
+  segmentIndex: number;
+  keys: string[];
+}
+
 export interface SensitiveRule {
   path: string[];
   entityType: string;
+  exclusions?: SegmentExclusion[] | undefined;
 }
 
 export interface NativeFinding {

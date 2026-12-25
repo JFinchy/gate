@@ -9,9 +9,14 @@ export declare class ExternalObject<T> {
     [K: symbol]: T
   }
 }
+export interface SegmentExclusion {
+  segmentIndex: number
+  keys: Array<string>
+}
 export interface SensitiveRule {
   path: Array<string>
   entityType: string
+  exclusions?: Array<SegmentExclusion>
 }
 export interface NativeFinding {
   entityType: string

@@ -1,6 +1,6 @@
 import { EXIT_HARNESS_ERROR, GateError } from '@gate/core';
 import type { z } from 'zod';
-import type { SensitiveRule } from './native.js';
+import type { SegmentExclusion, SensitiveRule } from './native.js';
 
 const SENSITIVE_TAG_RE = /@sensitive:([A-Z][A-Z0-9_]*)/;
 
@@ -9,6 +9,7 @@ interface ZodDefLike {
   innerType?: z.ZodTypeAny | undefined;
   schema?: z.ZodTypeAny | undefined;
   type?: z.ZodTypeAny | undefined;
+  keyType?: z.ZodTypeAny | undefined;
   valueType?: z.ZodTypeAny | undefined;
   shape?: Record<string, z.ZodTypeAny> | (() => Record<string, z.ZodTypeAny>) | undefined;
   catchall?: z.ZodTypeAny | undefined;
@@ -78,11 +79,18 @@ function unwrapSchema(
   return { inner: current, entityType };
 }
 
+function hasSensitiveAnnotation(schema: z.ZodTypeAny, activeLazies: Set<object>): boolean {
+  const probeRules: SensitiveRule[] = [];
+  walkZodSchema(schema, ['*'], probeRules, activeLazies, []);
+  return probeRules.length > 0;
+}
+
 function walkZodSchema(
   schema: z.ZodTypeAny,
   path: string[],
   rules: SensitiveRule[],
   activeLazies: Set<object>,
+  exclusions: readonly SegmentExclusion[],
   inheritedEntity?: string,
 ): void {
   const { inner, entityType } = unwrapSchema(schema, inheritedEntity);
@@ -94,7 +102,7 @@ function walkZodSchema(
     }
     activeLazies.add(inner);
     try {
-      walkZodSchema(def.getter(), path, rules, activeLazies, entityType);
+      walkZodSchema(def.getter(), path, rules, activeLazies, exclusions, entityType);
     } finally {
       activeLazies.delete(inner);
     }
@@ -111,32 +119,40 @@ function walkZodSchema(
     }
     const rawShape = def.shape;
     const shape = typeof rawShape === 'function' ? rawShape() : (rawShape ?? {});
+    const explicitKeys = Object.keys(shape);
     for (const [key, fieldSchema] of Object.entries(shape)) {
-      walkZodSchema(fieldSchema, [...path, key], rules, activeLazies);
+      walkZodSchema(fieldSchema, [...path, key], rules, activeLazies, exclusions);
     }
     if (def.catchall !== undefined) {
       const catchallTypeName = (def.catchall._def as ZodDefLike).typeName;
       if (catchallTypeName !== 'ZodNever') {
-        walkZodSchema(def.catchall, [...path, '*'], rules, activeLazies);
+        const nextExclusions =
+          explicitKeys.length > 0
+            ? [...exclusions, { segmentIndex: path.length, keys: explicitKeys }]
+            : exclusions;
+        walkZodSchema(def.catchall, [...path, '*'], rules, activeLazies, nextExclusions);
       }
     }
     return;
   }
 
   if (def.typeName === 'ZodArray' && def.type !== undefined) {
-    walkZodSchema(def.type, [...path, '*'], rules, activeLazies, entityType);
+    walkZodSchema(def.type, [...path, '*'], rules, activeLazies, exclusions, entityType);
     return;
   }
 
   if (def.typeName === 'ZodRecord' && def.valueType !== undefined) {
-    walkZodSchema(def.valueType, [...path, '*'], rules, activeLazies, entityType);
+    walkZodSchema(def.valueType, [...path, '*'], rules, activeLazies, exclusions, entityType);
     return;
   }
 
   if (def.typeName === 'ZodMap' || def.typeName === 'ZodSet') {
     const hasNestedSensitive =
       entityType !== undefined ||
-      (def.valueType !== undefined && extractSensitiveRules(def.valueType).length > 0);
+      (def.typeName === 'ZodMap' &&
+        def.keyType !== undefined &&
+        hasSensitiveAnnotation(def.keyType, activeLazies)) ||
+      (def.valueType !== undefined && hasSensitiveAnnotation(def.valueType, activeLazies));
     if (hasNestedSensitive) {
       throw new GateError(
         'GATE_PII_FAIL_CLOSED',
@@ -153,23 +169,23 @@ function walkZodSchema(
   ) {
     const branchList = Array.isArray(def.options) ? def.options : Array.from(def.options.values());
     for (const branch of branchList) {
-      walkZodSchema(branch, path, rules, activeLazies, entityType);
+      walkZodSchema(branch, path, rules, activeLazies, exclusions, entityType);
     }
     return;
   }
 
   if (def.typeName === 'ZodIntersection' && def.left !== undefined && def.right !== undefined) {
-    walkZodSchema(def.left, path, rules, activeLazies, entityType);
-    walkZodSchema(def.right, path, rules, activeLazies, entityType);
+    walkZodSchema(def.left, path, rules, activeLazies, exclusions, entityType);
+    walkZodSchema(def.right, path, rules, activeLazies, exclusions, entityType);
     return;
   }
 
   if (def.typeName === 'ZodPipeline') {
     if (def.in !== undefined) {
-      walkZodSchema(def.in, path, rules, activeLazies, entityType);
+      walkZodSchema(def.in, path, rules, activeLazies, exclusions, entityType);
     }
     if (def.out !== undefined) {
-      walkZodSchema(def.out, path, rules, activeLazies, entityType);
+      walkZodSchema(def.out, path, rules, activeLazies, exclusions, entityType);
     }
     return;
   }
@@ -178,11 +194,18 @@ function walkZodSchema(
     for (let i = 0; i < def.items.length; i += 1) {
       const itemSchema = def.items[i];
       if (itemSchema !== undefined) {
-        walkZodSchema(itemSchema, [...path, String(i)], rules, activeLazies, entityType);
+        walkZodSchema(
+          itemSchema,
+          [...path, String(i)],
+          rules,
+          activeLazies,
+          exclusions,
+          entityType,
+        );
       }
     }
     if (def.rest !== undefined && def.rest !== null) {
-      walkZodSchema(def.rest, [...path, '*'], rules, activeLazies, entityType);
+      walkZodSchema(def.rest, [...path, '*'], rules, activeLazies, exclusions, entityType);
     }
     return;
   }
@@ -198,18 +221,30 @@ function walkZodSchema(
     rules.push({
       path,
       entityType,
+      ...(exclusions.length > 0 ? { exclusions: [...exclusions] } : {}),
     });
   }
 }
 
+function serializeRuleKey(rule: SensitiveRule): string {
+  const pathKey = rule.path.join('\0');
+  if (rule.exclusions === undefined || rule.exclusions.length === 0) {
+    return pathKey;
+  }
+  const exclKey = rule.exclusions
+    .map((e) => `${e.segmentIndex}:${[...e.keys].sort().join(',')}`)
+    .join('|');
+  return `${pathKey}::${exclKey}`;
+}
+
 export function extractSensitiveRules(schema: z.ZodTypeAny): SensitiveRule[] {
   const rawRules: SensitiveRule[] = [];
-  walkZodSchema(schema, [], rawRules, new Set<object>());
+  walkZodSchema(schema, [], rawRules, new Set<object>(), []);
 
-  const seenByPath = new Map<string, SensitiveRule>();
+  const seenByKey = new Map<string, SensitiveRule>();
   for (const rule of rawRules) {
-    const key = rule.path.join('\0');
-    const existing = seenByPath.get(key);
+    const key = serializeRuleKey(rule);
+    const existing = seenByKey.get(key);
     if (existing !== undefined) {
       if (existing.entityType !== rule.entityType) {
         throw new GateError(
@@ -220,7 +255,7 @@ export function extractSensitiveRules(schema: z.ZodTypeAny): SensitiveRule[] {
       }
       continue;
     }
-    seenByPath.set(key, rule);
+    seenByKey.set(key, rule);
   }
-  return Array.from(seenByPath.values());
+  return Array.from(seenByKey.values());
 }

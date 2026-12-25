@@ -8,7 +8,7 @@ use napi::bindgen_prelude::External;
 use napi_derive::napi;
 use zeroize::Zeroize;
 
-pub use rules::{NativeFinding, SensitiveRule};
+pub use rules::{NativeFinding, SegmentExclusion, SensitiveRule};
 use session::SessionInner;
 use walker::{redact_value, scan_value};
 
@@ -109,7 +109,7 @@ mod tests {
     use serde_json::json;
 
     use super::pii_engine_version;
-    use crate::rules::SensitiveRule;
+    use crate::rules::{SegmentExclusion, SensitiveRule};
     use crate::session::SessionInner;
     use crate::walker::{redact_value, scan_value};
 
@@ -136,14 +136,17 @@ mod tests {
             SensitiveRule {
                 path: vec!["customer".into(), "fullName".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["customer".into(), "email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["contacts".into(), "*".into(), "email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
         ];
 
@@ -176,10 +179,12 @@ mod tests {
             SensitiveRule {
                 path: vec!["first".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["second".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
         ];
         let mut session = SessionInner::new();
@@ -204,6 +209,7 @@ mod tests {
         let bad_rules = vec![SensitiveRule {
             path: vec!["customer".into()],
             entity_type: "EMAIL".into(),
+            exclusions: None,
         }];
         let mut fresh = SessionInner::new();
         let err = redact_value(&mut container_payload, &bad_rules, &mut fresh).unwrap_err();
@@ -220,10 +226,12 @@ mod tests {
             SensitiveRule {
                 path: vec!["fullName".into()],
                 entity_type: "PERSON".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
         ];
         let mut session = SessionInner::new();
@@ -264,10 +272,12 @@ mod tests {
             SensitiveRule {
                 path: vec!["contact".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
             SensitiveRule {
                 path: vec!["contact".into(), "email".into()],
                 entity_type: "EMAIL".into(),
+                exclusions: None,
             },
         ];
         let mut obj_payload = json!({
@@ -282,6 +292,7 @@ mod tests {
         let bad_entity_rules = vec![SensitiveRule {
             path: vec!["email".into()],
             entity_type: "EMAIL[1]".into(),
+            exclusions: None,
         }];
         let mut s2 = SessionInner::new();
         assert!(redact_value(&mut bad_entity_payload, &bad_entity_rules, &mut s2).is_err());
@@ -289,7 +300,31 @@ mod tests {
         let lower_entity_rules = vec![SensitiveRule {
             path: vec!["email".into()],
             entity_type: "email".into(),
+            exclusions: None,
         }];
         assert!(redact_value(&mut bad_entity_payload, &lower_entity_rules, &mut s2).is_err());
+    }
+
+    #[test]
+    fn catchall_exclusions_skip_explicit_keys_and_redact_extra_keys() {
+        let mut payload = json!({
+            "id": "ord_1",
+            "meta": { "note": "keep me" },
+            "extra": "secret value"
+        });
+        let rules = vec![SensitiveRule {
+            path: vec!["*".into()],
+            entity_type: "PII".into(),
+            exclusions: Some(vec![SegmentExclusion {
+                segment_index: 0,
+                keys: vec!["id".into(), "meta".into()],
+            }]),
+        }];
+        let mut session = SessionInner::new();
+        let findings = redact_value(&mut payload, &rules, &mut session).expect("should skip explicit keys");
+        assert_eq!(payload["id"], "ord_1");
+        assert_eq!(payload["meta"]["note"], "keep me");
+        assert_eq!(payload["extra"], "[PII_1]");
+        assert_eq!(findings.len(), 1);
     }
 }

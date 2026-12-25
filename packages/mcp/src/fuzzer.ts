@@ -290,13 +290,13 @@ export async function fuzzTool(
         }
       }
 
-      const leakedInErr = detectStackTrace(serverErrText);
+      const leakedInErr = detectStackTrace(serverErrText, Number.POSITIVE_INFINITY);
       if (leakedInErr !== undefined) {
         stackTraceLeaks.push({
           caseKind,
           input: safeArgs,
           reason: 'Stack trace leaked in MCP error response',
-          snippet: redactForReport(leakedInErr, scanner),
+          snippet: redactForReport(leakedInErr, scanner).slice(0, 200),
         });
       }
 
@@ -310,7 +310,7 @@ export async function fuzzTool(
           caseKind,
           input: safeArgs,
           reason: redactForReport(errMessage, scanner),
-          snippet: redactForReport(serverErrText.slice(0, 200), scanner),
+          snippet: redactForReport(serverErrText, scanner).slice(0, 200),
         });
       }
 
@@ -325,13 +325,13 @@ export async function fuzzTool(
         ? harness.getStderrSince(stderrCursor)
         : diffStderr(prevStderr, result.stderr);
     const combinedText = extractResponseText(result, stderrDelta);
-    const traceSnippet = detectStackTrace(combinedText);
+    const traceSnippet = detectStackTrace(combinedText, Number.POSITIVE_INFINITY);
     if (traceSnippet !== undefined) {
       stackTraceLeaks.push({
         caseKind,
         input: safeArgs,
         reason: 'Stack trace leaked in tool output or stderr',
-        snippet: redactForReport(traceSnippet, scanner),
+        snippet: redactForReport(traceSnippet, scanner).slice(0, 200),
       });
     }
 
@@ -340,6 +340,7 @@ export async function fuzzTool(
       ...(result.structuredContent !== undefined
         ? { structuredContent: result.structuredContent }
         : {}),
+      ...(stderrDelta.length > 0 ? { stderr: stderrDelta } : {}),
     };
 
     if (checkPii) {

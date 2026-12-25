@@ -305,7 +305,7 @@ export const gateMcpMatchers = {
       message: () =>
         pass
           ? `Expected payload (${actualTokens} tokens) to exceed token budget (${maxTokens})`
-          : `Token budget exceeded: ${actualTokens} tokens > max ${maxTokens}${readStderrSuffix(received, regexFallbackScanner)}`,
+          : `Token budget exceeded: ${actualTokens} tokens > max ${maxTokens}${readStderrSuffix(received, getDefaultPiiScanner())}`,
     };
   },
 
@@ -336,7 +336,7 @@ export const gateMcpMatchers = {
       message: () =>
         pass
           ? 'Expected payload to contain prompt injection, but none was detected'
-          : `Detected ${findings.length} prompt injection tripwire(s): ${summary}${readStderrSuffix(received, regexFallbackScanner)}`,
+          : `Detected ${findings.length} prompt injection tripwire(s): ${summary}${readStderrSuffix(received, getDefaultPiiScanner())}`,
     };
   },
 };

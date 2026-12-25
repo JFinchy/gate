@@ -238,5 +238,38 @@ describe('@gate/bench model adapters', () => {
     });
     await bedrockWithTimeout.invoke('ping', { timeoutMs: 2500 });
     expect(capturedAbortSignal).toBeInstanceOf(AbortSignal);
+
+    const negativeTokenOllama = new OllamaAdapter({
+      modelId: 'llama3.2',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            message: { content: 'bad' },
+            prompt_eval_count: -5,
+            eval_count: 10,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    await expect(negativeTokenOllama.invoke('ping')).rejects.toMatchObject({
+      code: 'GATE_SCHEMA_INVALID',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const negativeLatencyBedrock = new BedrockConverseAdapter({
+      modelId: 'amazon.nova-lite-v1:0',
+      client: {
+        send: async () =>
+          ({
+            output: { message: { role: 'assistant', content: [{ text: 'ok' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            metrics: { latencyMs: -25 },
+            $metadata: { httpStatusCode: 200 },
+          }) as ConverseCommandOutput,
+      },
+    });
+    const clampedRes = await negativeLatencyBedrock.invoke('ping');
+    expect(clampedRes.latencyMs).toBe(0);
   });
 });

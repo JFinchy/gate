@@ -154,9 +154,22 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
     const CatchallSchema = z
       .object({
         id: z.string(),
+        meta: z.object({ note: z.string() }),
       })
       .catchall(z.string().describe('@sensitive:NOTE'));
-    expect(extractSensitiveRules(CatchallSchema)).toEqual([{ path: ['*'], entityType: 'NOTE' }]);
+    const catchallFence = createZodPiiFence(CatchallSchema);
+    const catchallResult = catchallFence.redact({
+      id: 'ord_1',
+      meta: { note: 'keep me' },
+      extra: 'secret note',
+    });
+    try {
+      expect(catchallResult.redacted.id).toBe('ord_1');
+      expect(catchallResult.redacted.meta).toEqual({ note: 'keep me' });
+      expect((catchallResult.redacted as Record<string, unknown>).extra).toBe('[NOTE_1]');
+    } finally {
+      catchallResult.session.dispose();
+    }
 
     expect(() => extractSensitiveRules(z.string().describe('@sensitive:SSN'))).toThrowError(
       GateError,
@@ -207,5 +220,50 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
     } finally {
       session.dispose();
     }
+  });
+
+  it('scans domain schemas matching MCP envelope shape, rejects ZodMap keyType, and handles recursive ZodLazy inside ZodSet', () => {
+    const NoteListSchema = z.object({
+      content: z.array(
+        z.object({
+          type: z.string(),
+          text: z.string().describe('@sensitive:EMAIL'),
+        }),
+      ),
+    });
+    const noteFence = createZodPiiFence(NoteListSchema);
+    expect(noteFence.scan({ content: [{ type: 'note', text: 'alice@example.com' }] })).toHaveLength(
+      1,
+    );
+
+    const RootNoteArraySchema = z.array(
+      z.object({
+        type: z.string(),
+        text: z.string().describe('@sensitive:EMAIL'),
+      }),
+    );
+    expect(
+      createZodPiiFence(RootNoteArraySchema).scan([{ type: 'note', text: 'bob@example.com' }]),
+    ).toHaveLength(1);
+
+    const SensitiveMapKey = z.object({
+      byEmail: z.map(z.string().describe('@sensitive:EMAIL'), z.string()),
+    });
+    expect(() => extractSensitiveRules(SensitiveMapKey)).toThrowError(GateError);
+
+    const RecursiveSetSchema: z.ZodTypeAny = z.lazy(() =>
+      z.object({
+        items: z.set(RecursiveSetSchema),
+        email: z.string().describe('@sensitive:EMAIL'),
+      }),
+    );
+    expect(extractSensitiveRules(RecursiveSetSchema)).toEqual([
+      { path: ['email'], entityType: 'EMAIL' },
+    ]);
+
+    const SensitiveSetSchema = z.object({
+      items: z.set(z.object({ email: z.string().describe('@sensitive:EMAIL') })),
+    });
+    expect(() => extractSensitiveRules(SensitiveSetSchema)).toThrowError(GateError);
   });
 });

@@ -193,15 +193,32 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
   };
 
+  const rulesTargetRootArray = rules.some(
+    (r) => r.path[0] === '*' || /^\d+$/.test(r.path[0] ?? ''),
+  );
+  const rulesTargetNestedContent = rules.some((r) => r.path[0] === 'content' && r.path.length >= 2);
+  const rulesHaveLeafContent = rules.some((r) => r.path.length === 1 && r.path[0] === 'content');
+
   const scanImpl = (payload: unknown): PiiFinding[] => {
     const findings: PiiFinding[] = [];
 
-    if (isMcpContentArray(payload)) {
-      scanTextBlocks(payload, 'content', findings);
+    if (Array.isArray(payload)) {
+      if (rulesTargetRootArray) {
+        findings.push(...scanValue(payload));
+      }
+      if (isMcpContentArray(payload)) {
+        scanTextBlocks(payload, 'content', findings);
+      }
+      if (!rulesTargetRootArray && !isMcpContentArray(payload)) {
+        findings.push(...scanValue(payload));
+      }
       return findings;
     }
 
     if (isMcpEnvelope(payload)) {
+      if (!rulesHaveLeafContent || rulesTargetNestedContent) {
+        findings.push(...scanValue(payload));
+      }
       if (isMcpContentArray(payload.content)) {
         scanTextBlocks(payload.content, 'content', findings);
       }

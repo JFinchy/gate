@@ -2,9 +2,17 @@ use napi_derive::napi;
 
 #[napi(object)]
 #[derive(Clone, Debug)]
+pub struct SegmentExclusion {
+    pub segment_index: u32,
+    pub keys: Vec<String>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
 pub struct SensitiveRule {
     pub path: Vec<String>,
     pub entity_type: String,
+    pub exclusions: Option<Vec<SegmentExclusion>>,
 }
 
 #[napi(object)]

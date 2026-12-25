@@ -7,11 +7,11 @@ const STACK_TRACE_PATTERNS: readonly RegExp[] = [
   /\bpanic:/,
 ];
 
-export function detectStackTrace(text: string): string | undefined {
+export function detectStackTrace(text: string, maxLength = 200): string | undefined {
   for (const pattern of STACK_TRACE_PATTERNS) {
     const match = text.match(pattern);
     if (match !== null) {
-      return match[0].slice(0, 200);
+      return Number.isFinite(maxLength) ? match[0].slice(0, maxLength) : match[0];
     }
   }
   return undefined;

@@ -153,8 +153,11 @@ export class BedrockConverseAdapter implements ModelAdapter {
 
     const inputTokens = response.usage?.inputTokens ?? 0;
     const outputTokens = response.usage?.outputTokens ?? 0;
+    const rawLatency = response.metrics?.latencyMs;
     const latencyMs =
-      response.metrics?.latencyMs ?? Math.max(0, Math.round(performance.now() - startMs));
+      typeof rawLatency === 'number' && Number.isFinite(rawLatency)
+        ? Math.max(0, rawLatency)
+        : Math.max(0, Math.round(performance.now() - startMs));
 
     return {
       text: textParts.join('\n'),

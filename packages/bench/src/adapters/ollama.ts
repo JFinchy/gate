@@ -32,8 +32,8 @@ const OllamaResponseSchema = z.object({
     })
     .nullish(),
   response: z.string().nullish(),
-  prompt_eval_count: z.number().nullish(),
-  eval_count: z.number().nullish(),
+  prompt_eval_count: z.number().int().nonnegative().nullish(),
+  eval_count: z.number().int().nonnegative().nullish(),
   total_duration: z.number().nullish(),
 });
 

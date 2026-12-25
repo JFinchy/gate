@@ -19,13 +19,30 @@ impl PathSegment {
     }
 }
 
+fn segment_matches_rule_at(rule: &SensitiveRule, idx: usize, actual: &PathSegment) -> bool {
+    let Some(expected) = rule.path.get(idx) else {
+        return false;
+    };
+    if !actual.matches_rule_segment(expected) {
+        return false;
+    }
+    if let (PathSegment::Key(key), Some(exclusions)) = (actual, rule.exclusions.as_ref()) {
+        for excl in exclusions {
+            if excl.segment_index as usize == idx && excl.keys.iter().any(|k| k == key) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn rule_matches_exact(rule: &SensitiveRule, path: &[PathSegment]) -> bool {
     if rule.path.len() != path.len() {
         return false;
     }
     path.iter()
-        .zip(rule.path.iter())
-        .all(|(actual, expected)| actual.matches_rule_segment(expected))
+        .enumerate()
+        .all(|(idx, actual)| segment_matches_rule_at(rule, idx, actual))
 }
 
 fn any_rule_has_prefix(rules: &[SensitiveRule], path: &[PathSegment]) -> bool {
@@ -33,8 +50,8 @@ fn any_rule_has_prefix(rules: &[SensitiveRule], path: &[PathSegment]) -> bool {
         rule.path.len() > path.len()
             && path
                 .iter()
-                .zip(rule.path.iter())
-                .all(|(actual, expected)| actual.matches_rule_segment(expected))
+                .enumerate()
+                .all(|(idx, actual)| segment_matches_rule_at(rule, idx, actual))
     })
 }
 

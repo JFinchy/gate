@@ -2,11 +2,18 @@ import {
   type NativeFinding,
   type NativeRedactOutput,
   type NativeSessionHandle,
+  type SegmentExclusion,
   type SensitiveRule,
   loadNativePii,
 } from './native.js';
 
-export type { NativeFinding, NativeRedactOutput, NativeSessionHandle, SensitiveRule };
+export type {
+  NativeFinding,
+  NativeRedactOutput,
+  NativeSessionHandle,
+  SegmentExclusion,
+  SensitiveRule,
+};
 
 export function piiEngineVersion(): string {
   return loadNativePii().piiEngineVersion();
