@@ -33,6 +33,29 @@ export interface NativePiiBinding {
   sessionTokenCount(handle: NativeSessionHandle): number;
 }
 
+function getPreferredAddonCandidates(): string[] {
+  const { platform, arch } = process;
+  if (platform === 'darwin' && arch === 'arm64') {
+    return ['gate-pii.darwin-arm64.node', 'gate-pii.darwin-universal.node'];
+  }
+  if (platform === 'darwin' && arch === 'x64') {
+    return ['gate-pii.darwin-x64.node', 'gate-pii.darwin-universal.node'];
+  }
+  if (platform === 'linux' && arch === 'x64') {
+    return ['gate-pii.linux-x64-gnu.node', 'gate-pii.linux-x64-musl.node'];
+  }
+  if (platform === 'linux' && arch === 'arm64') {
+    return ['gate-pii.linux-arm64-gnu.node', 'gate-pii.linux-arm64-musl.node'];
+  }
+  if (platform === 'win32' && arch === 'x64') {
+    return ['gate-pii.win32-x64-msvc.node'];
+  }
+  if (platform === 'win32' && arch === 'arm64') {
+    return ['gate-pii.win32-arm64-msvc.node'];
+  }
+  return [`gate-pii.${platform}-${arch}.node`];
+}
+
 function findNativeAddonPath(): string {
   const currentDir = dirname(fileURLToPath(import.meta.url));
   const pkgRoot = resolve(currentDir, '..');
@@ -44,15 +67,22 @@ function findNativeAddonPath(): string {
     );
   }
   const entries = readdirSync(pkgRoot);
-  const addonName = entries.find((name) => name.startsWith('gate-pii') && name.endsWith('.node'));
-  if (addonName === undefined) {
-    throw new GateError(
-      'GATE_PII_FAIL_CLOSED',
-      EXIT_HARNESS_ERROR,
-      `Native @gate/pii addon (.node) not found in ${pkgRoot}. Run "pnpm --filter @gate/pii build:debug".`,
-    );
+  const preferredCandidates = getPreferredAddonCandidates();
+  for (const candidate of preferredCandidates) {
+    if (entries.includes(candidate)) {
+      return resolve(pkgRoot, candidate);
+    }
   }
-  return resolve(pkgRoot, addonName);
+  const matches = entries.filter((name) => name.startsWith('gate-pii') && name.endsWith('.node'));
+  if (matches.length === 1 && matches[0] !== undefined) {
+    return resolve(pkgRoot, matches[0]);
+  }
+  throw new GateError(
+    'GATE_PII_FAIL_CLOSED',
+    EXIT_HARNESS_ERROR,
+    `Native @gate/pii addon (.node) not found for ${process.platform}-${process.arch} in ${pkgRoot}. Run "pnpm --filter @gate/pii build:debug".`,
+    { platform: process.platform, arch: process.arch, candidates: preferredCandidates, matches },
+  );
 }
 
 let cachedBinding: NativePiiBinding | undefined;

@@ -10,7 +10,7 @@ export interface GateDagMatchers<R = unknown> {
 }
 
 declare module 'vitest' {
-  interface Assertion<T> extends GateDagMatchers<T> {}
+  interface Assertion<T> extends GateDagMatchers<void> {}
   interface AsymmetricMatchersContaining extends GateDagMatchers {}
 }
 

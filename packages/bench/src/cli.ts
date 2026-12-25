@@ -83,9 +83,12 @@ function buildOfflineMockAdapters(cases: readonly GoldenCase[]): MockModelAdapte
     (prompt: string) => {
       const matched =
         cases.find((c) => {
-          const serialized = typeof c.input === 'string' ? c.input : JSON.stringify(c.input);
-          return serialized === prompt || prompt.includes(c.id);
-        }) ?? cases[0];
+          const serialized =
+            typeof c.input === 'string' ? c.input : (JSON.stringify(c.input) ?? '');
+          return serialized === prompt;
+        }) ??
+        cases.find((c) => prompt.includes(c.id)) ??
+        cases[0];
 
       const text =
         matched !== undefined ? buildFactText(matched, !(opts.dropLastFact ?? false)) : 'verified';
@@ -192,8 +195,18 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
         ? await loadJsonFile(parsed.values.baseline, 'GATE_BASELINE_MISSING')
         : undefined;
 
-    const trials =
-      parsed.values.trials !== undefined ? Number.parseInt(parsed.values.trials, 10) : 1;
+    let trials = 1;
+    if (parsed.values.trials !== undefined) {
+      const rawTrials = parsed.values.trials.trim();
+      if (!/^[1-9]\d*$/.test(rawTrials)) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Invalid --trials value "${parsed.values.trials}". Expected a positive integer.`,
+        );
+      }
+      trials = Number.parseInt(rawTrials, 10);
+    }
 
     const models = buildOfflineMockAdapters(validatedGoldenSet.cases);
     const result = await runBenchmark({

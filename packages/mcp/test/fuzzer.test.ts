@@ -1,7 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runCli } from '../src/cli.js';
+import { runCli, splitCommandString } from '../src/cli.js';
 import { type McpHarness, createMcpHarness, fuzzTool } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -76,5 +76,15 @@ describe('@gate/mcp adversarial fuzzer & CLI', () => {
     const badCmdCode = await runCli(['fuzz', '--cmd', 'nonexistent-gate-mcp-binary-xyz'], io);
     expect(badCmdCode).toBe(2);
     expect(stderrLines.join('\n')).toContain('GATE_MCP_SPAWN_FAILED');
+
+    expect(() => splitCommandString('node "unclosed.js')).toThrowError();
+    const unclosedQuoteCode = await runCli(['fuzz', '--cmd', 'node "unclosed.js'], io);
+    expect(unclosedQuoteCode).toBe(2);
+
+    const invalidTimeoutCode = await runCli(
+      ['fuzz', '--cmd', `${process.execPath} ${cleanServerPath}`, '--timeout-ms', '5s'],
+      io,
+    );
+    expect(invalidTimeoutCode).toBe(2);
   });
 });

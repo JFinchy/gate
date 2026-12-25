@@ -112,6 +112,43 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
   };
 
+  const scanTextBlocks = (
+    blocks: Array<{ type?: unknown; text: string }>,
+    prefix: string,
+    findings: PiiFinding[],
+  ): void => {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      if (block === undefined) {
+        continue;
+      }
+      const trimmed = block.text.trim();
+      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+        continue;
+      }
+      try {
+        const parsedBlock = JSON.parse(trimmed) as unknown;
+        const res = redactImpl(parsedBlock);
+        try {
+          for (const f of res.findings) {
+            findings.push({
+              entityType: f.entityType,
+              path: `${prefix}[${i}].${f.path.replace(/^\$\.?/, '')}`,
+              redactedToken: f.redactedToken,
+            });
+          }
+        } finally {
+          res.session.dispose();
+        }
+      } catch (err) {
+        if (err instanceof GateError) {
+          throw err;
+        }
+        // Non-JSON text block; nothing to parse against JSON schema paths.
+      }
+    }
+  };
+
   const scanImpl = (payload: unknown): PiiFinding[] => {
     const findings: PiiFinding[] = [];
     const direct = redactImpl(payload);
@@ -122,34 +159,24 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
 
     if (isTextBlockArray(payload)) {
-      for (let i = 0; i < payload.length; i += 1) {
-        const block = payload[i];
-        if (block === undefined) {
-          continue;
-        }
-        const trimmed = block.text.trim();
-        if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-          continue;
-        }
+      scanTextBlocks(payload, 'content', findings);
+    } else if (payload !== null && typeof payload === 'object') {
+      const obj = payload as { content?: unknown; structuredContent?: unknown };
+      if (isTextBlockArray(obj.content)) {
+        scanTextBlocks(obj.content, 'content', findings);
+      }
+      if (obj.structuredContent !== undefined) {
+        const structured = redactImpl(obj.structuredContent);
         try {
-          const parsedBlock = JSON.parse(trimmed) as unknown;
-          const res = redactImpl(parsedBlock);
-          try {
-            for (const f of res.findings) {
-              findings.push({
-                entityType: f.entityType,
-                path: `content[${i}].${f.path.replace(/^\$\.?/, '')}`,
-                redactedToken: f.redactedToken,
-              });
-            }
-          } finally {
-            res.session.dispose();
+          for (const f of structured.findings) {
+            findings.push({
+              entityType: f.entityType,
+              path: `structuredContent.${f.path.replace(/^\$\.?/, '')}`,
+              redactedToken: f.redactedToken,
+            });
           }
-        } catch (err) {
-          if (err instanceof GateError) {
-            throw err;
-          }
-          // Non-JSON text block; nothing to parse against JSON schema paths.
+        } finally {
+          structured.session.dispose();
         }
       }
     }

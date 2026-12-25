@@ -20,6 +20,7 @@ export interface CliIo {
 export function splitCommandString(cmd: string): string[] {
   const parts: string[] = [];
   let current = '';
+  let hasToken = false;
   let quote: '"' | "'" | undefined;
 
   for (let i = 0; i < cmd.length; i += 1) {
@@ -27,28 +28,48 @@ export function splitCommandString(cmd: string): string[] {
     if (ch === undefined) {
       continue;
     }
+    if (ch === '\\' && quote !== "'") {
+      const next = cmd[i + 1];
+      if (next !== undefined) {
+        current += next;
+        hasToken = true;
+        i += 1;
+        continue;
+      }
+    }
     if (quote !== undefined) {
       if (ch === quote) {
         quote = undefined;
       } else {
         current += ch;
       }
+      hasToken = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      hasToken = true;
       continue;
     }
     if (/\s/.test(ch)) {
-      if (current.length > 0) {
+      if (hasToken) {
         parts.push(current);
         current = '';
+        hasToken = false;
       }
       continue;
     }
     current += ch;
+    hasToken = true;
   }
-  if (current.length > 0) {
+  if (quote !== undefined) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Unclosed ${quote} quote in --cmd argument`,
+    );
+  }
+  if (hasToken) {
     parts.push(current);
   }
   return parts;
@@ -99,7 +120,13 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<GateExitCo
     return EXIT_HARNESS_ERROR;
   }
 
-  const cmdParts = splitCommandString(cmdRaw);
+  let cmdParts: string[];
+  try {
+    cmdParts = splitCommandString(cmdRaw);
+  } catch (err) {
+    errOut(err instanceof Error ? err.message : String(err));
+    return EXIT_HARNESS_ERROR;
+  }
   const command = cmdParts[0];
   if (command === undefined) {
     errOut('gate-mcp fuzz received an empty --cmd string');
@@ -109,20 +136,22 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<GateExitCo
 
   let budgetTokens: number | undefined;
   if (typeof parsed.values['budget-tokens'] === 'string') {
-    budgetTokens = Number.parseInt(parsed.values['budget-tokens'], 10);
-    if (!Number.isFinite(budgetTokens) || budgetTokens <= 0) {
+    const raw = parsed.values['budget-tokens'].trim();
+    if (!/^[1-9]\d*$/.test(raw)) {
       errOut('--budget-tokens must be a positive integer');
       return EXIT_HARNESS_ERROR;
     }
+    budgetTokens = Number.parseInt(raw, 10);
   }
 
   let timeoutMs: number | undefined;
   if (typeof parsed.values['timeout-ms'] === 'string') {
-    timeoutMs = Number.parseInt(parsed.values['timeout-ms'], 10);
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    const raw = parsed.values['timeout-ms'].trim();
+    if (!/^[1-9]\d*$/.test(raw)) {
       errOut('--timeout-ms must be a positive integer');
       return EXIT_HARNESS_ERROR;
     }
+    timeoutMs = Number.parseInt(raw, 10);
   }
 
   let harness: McpHarness | undefined;

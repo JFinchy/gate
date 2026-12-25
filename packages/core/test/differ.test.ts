@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type EvalSummary, diffBaseline } from '../src/index.js';
+import { type EvalSummary, GateError, diffBaseline } from '../src/index.js';
 
 function makeSummary(overrides: Partial<EvalSummary> = {}): EvalSummary {
   return {
@@ -156,5 +156,17 @@ describe('@gate/core baseline differ', () => {
     expect(diff.passed).toBe(false);
     expect(diff.gates.find((g) => g.name === 'Slice: adversarial')?.passed).toBe(false);
     expect(diff.sliceDiffs.find((s) => s.tag === 'adversarial')?.passed).toBe(false);
+  });
+
+  it('throws GateError on invalid GatePolicy rather than raw ZodError', () => {
+    const summary = makeSummary();
+    try {
+      diffBaseline(summary, summary, { maxPassCaretKDrop: 2 });
+      expect.unreachable('should reject invalid policy bounds');
+    } catch (err) {
+      expect(err).toBeInstanceOf(GateError);
+      expect((err as GateError).code).toBe('GATE_SCHEMA_INVALID');
+      expect((err as GateError).exitCode).toBe(2);
+    }
   });
 });

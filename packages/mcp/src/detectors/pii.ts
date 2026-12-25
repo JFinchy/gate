@@ -55,7 +55,7 @@ const PII_RULES: readonly PatternRule[] = [
   },
   {
     entityType: 'API_KEY',
-    regex: /\b(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b/g,
+    regex: /\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b/g,
   },
   {
     entityType: 'CREDIT_CARD',
@@ -64,7 +64,7 @@ const PII_RULES: readonly PatternRule[] = [
   },
   {
     entityType: 'PHONE',
-    regex: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g,
+    regex: /(?<!\w)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/g,
   },
 ];
 
@@ -131,10 +131,17 @@ function walkAndRedact(
   path: string,
   session: InMemoryPiiSession,
   findings: PiiFinding[],
-  seen: WeakSet<object>,
+  ancestors: WeakSet<object>,
   depth: number,
 ): unknown {
-  if (depth > MAX_DEPTH || value === null || value === undefined) {
+  if (depth > MAX_DEPTH) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_ASSERTION_FAILURE,
+      `PII scanner exceeded max traversal depth (${MAX_DEPTH}) at "${path}"`,
+    );
+  }
+  if (value === null || value === undefined) {
     return value;
   }
   if (typeof value === 'string') {
@@ -143,22 +150,29 @@ function walkAndRedact(
   if (typeof value !== 'object') {
     return value;
   }
-  if (seen.has(value)) {
-    return value;
-  }
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item, idx) =>
-      walkAndRedact(item, `${path}[${idx}]`, session, findings, seen, depth + 1),
+  if (ancestors.has(value)) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_ASSERTION_FAILURE,
+      `Circular reference detected during PII redaction at "${path}"`,
     );
   }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item, idx) =>
+        walkAndRedact(item, `${path}[${idx}]`, session, findings, ancestors, depth + 1),
+      );
+    }
 
-  const out: Record<string, unknown> = {};
-  for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = walkAndRedact(propVal, `${path}.${key}`, session, findings, seen, depth + 1);
+    const out: Record<string, unknown> = {};
+    for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = walkAndRedact(propVal, `${path}.${key}`, session, findings, ancestors, depth + 1);
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
   }
-  return out;
 }
 
 const TOKEN_SCAN_RE = /\[[A-Z0-9_]+_\d+\]/g;

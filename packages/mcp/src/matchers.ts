@@ -24,7 +24,29 @@ function isMcpHarness(value: unknown): value is McpHarness {
   );
 }
 
-function readStderrSuffix(received: unknown): string {
+function isMcpToolCallResult(value: unknown): value is McpToolCallResult {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as McpToolCallResult).toolName === 'string' &&
+    Array.isArray((value as McpToolCallResult).content) &&
+    typeof (value as McpToolCallResult).isError === 'boolean'
+  );
+}
+
+function extractScanTarget(received: unknown): unknown {
+  if (isMcpToolCallResult(received)) {
+    return {
+      content: received.content,
+      ...(received.structuredContent !== undefined
+        ? { structuredContent: received.structuredContent }
+        : {}),
+    };
+  }
+  return received;
+}
+
+function readStderrSuffix(received: unknown, scanner?: PiiScanner): string {
   if (
     received !== null &&
     typeof received === 'object' &&
@@ -33,6 +55,18 @@ function readStderrSuffix(received: unknown): string {
   ) {
     const stderr = (received as McpToolCallResult).stderr.trim();
     if (stderr.length > 0) {
+      if (scanner !== undefined) {
+        try {
+          const { redacted, session } = scanner.redact(stderr);
+          try {
+            return `\nServer stderr:\n${redacted}`;
+          } finally {
+            session.dispose();
+          }
+        } catch {
+          return '\nServer stderr: [omitted: redaction unavailable]';
+        }
+      }
       return `\nServer stderr:\n${stderr}`;
     }
   }
@@ -70,10 +104,13 @@ function unwrapZodType(schema: z.ZodTypeAny): { inner: z.ZodTypeAny; optional: b
   return { inner: current, optional };
 }
 
-function zodToJsonSubset(schema: z.ZodTypeAny): JsonSchemaSubset {
+function zodToJsonSubset(schema: z.ZodTypeAny): {
+  validObjectSchema: boolean;
+  subset: JsonSchemaSubset;
+} {
   const { inner } = unwrapZodType(schema);
   if (!(inner instanceof z.ZodObject)) {
-    return {};
+    return { validObjectSchema: false, subset: {} };
   }
   const shape = inner.shape as Record<string, z.ZodTypeAny>;
   const required: string[] = [];
@@ -94,14 +131,18 @@ function zodToJsonSubset(schema: z.ZodTypeAny): JsonSchemaSubset {
     properties[key] = jsonType !== undefined ? { type: jsonType } : {};
   }
 
-  return { required, properties };
+  return { validObjectSchema: true, subset: { required, properties } };
 }
 
-function normalizeExpectedSchema(expected: z.ZodTypeAny | JsonSchemaSubset): JsonSchemaSubset {
+function normalizeExpectedSchema(expected: z.ZodTypeAny | JsonSchemaSubset): {
+  valid: boolean;
+  subset: JsonSchemaSubset;
+} {
   if (expected instanceof z.ZodType) {
-    return zodToJsonSubset(expected);
+    const converted = zodToJsonSubset(expected);
+    return { valid: converted.validObjectSchema, subset: converted.subset };
   }
-  return expected;
+  return { valid: true, subset: expected };
 }
 
 export const gateMcpMatchers = {
@@ -144,7 +185,15 @@ export const gateMcpMatchers = {
       };
     }
 
-    const expected = normalizeExpectedSchema(expectedSchema);
+    const normalized = normalizeExpectedSchema(expectedSchema);
+    if (!normalized.valid) {
+      return {
+        pass: false,
+        message: () =>
+          `Expected a ZodObject schema or JsonSchemaSubset for tool "${toolName}", received a non-object Zod schema`,
+      };
+    }
+    const expected = normalized.subset;
     const actualSchema = tool.inputSchema;
     const actualRequired = Array.isArray(actualSchema.required)
       ? (actualSchema.required as string[])
@@ -204,10 +253,7 @@ export const gateMcpMatchers = {
 
   toHaveNoPII(received: unknown, scanner?: PiiScanner): MatcherResult {
     const activeScanner = scanner ?? getDefaultPiiScanner();
-    const target =
-      received !== null && typeof received === 'object' && 'content' in received
-        ? (received as McpToolCallResult).content
-        : received;
+    const target = extractScanTarget(received);
     const findings = activeScanner.scan(target);
     const pass = findings.length === 0;
     const summary = findings
@@ -218,15 +264,12 @@ export const gateMcpMatchers = {
       message: () =>
         pass
           ? 'Expected payload to contain PII, but none was detected'
-          : `Detected ${findings.length} PII leak(s): ${summary}${readStderrSuffix(received)}`,
+          : `Detected ${findings.length} PII leak(s): ${summary}${readStderrSuffix(received, activeScanner)}`,
     };
   },
 
   toHaveNoPromptInjection(received: unknown): MatcherResult {
-    const target =
-      received !== null && typeof received === 'object' && 'content' in received
-        ? (received as McpToolCallResult).content
-        : received;
+    const target = extractScanTarget(received);
     const findings = scanPromptInjection(target);
     const pass = findings.length === 0;
     const summary = findings.map((f) => `[${f.ruleId}] at ${f.path}: "${f.match}"`).join('; ');

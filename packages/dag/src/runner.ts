@@ -19,8 +19,23 @@ import type {
 const DEFAULT_MAX_HOPS = 20;
 const DEFAULT_MAX_TOKENS = 100_000;
 
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = canonicalizeValue(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
 function hashArgs(args: Record<string, unknown>): string {
-  const canonical = JSON.stringify(args, Object.keys(args).sort());
+  const canonical = JSON.stringify(canonicalizeValue(args)) ?? '{}';
   return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }
 
@@ -61,6 +76,7 @@ async function runSingleTrial(
 
   let hopCount = 0;
   let totalTokens = 0;
+  let preBreakTokens: number | undefined;
   let loopBroken = false;
   let loopBreakReason: LoopBreakReason | undefined;
   let finalOutput: unknown = undefined;
@@ -224,6 +240,7 @@ async function runSingleTrial(
       }
 
       const stepTokens = (nodeResult.tokensIn ?? 0) + (nodeResult.tokensOut ?? 0);
+      const tokensBeforeStep = totalTokens;
       totalTokens += stepTokens;
       finalOutput = nodeResult.output;
 
@@ -241,6 +258,7 @@ async function runSingleTrial(
       if (totalTokens > maxTokens) {
         loopBroken = true;
         loopBreakReason = 'max_tokens';
+        preBreakTokens = tokensBeforeStep;
         passed = false;
         events.push({
           type: 'loop_break',
@@ -270,6 +288,7 @@ async function runSingleTrial(
     totalTokens,
     loopBroken,
     ...(loopBreakReason !== undefined ? { loopBreakReason } : {}),
+    ...(preBreakTokens !== undefined ? { preBreakTokens } : {}),
     finalOutput,
     ...(trialError !== undefined ? { error: trialError } : {}),
   };
@@ -293,6 +312,30 @@ export async function runDag(graph: DagGraph, options: DagRunOptions): Promise<D
       `DAG trials count must be a positive integer, got ${String(k)}`,
       { graphName: graph.name, trials: k },
     );
+  }
+
+  if (options.constraints?.maxHops !== undefined) {
+    const { maxHops } = options.constraints;
+    if (!Number.isInteger(maxHops) || maxHops < 1) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `DAG constraint maxHops must be a positive integer, got ${String(maxHops)}`,
+        { graphName: graph.name, maxHops },
+      );
+    }
+  }
+
+  if (options.constraints?.maxTokens !== undefined) {
+    const { maxTokens } = options.constraints;
+    if (!Number.isInteger(maxTokens) || maxTokens < 1) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `DAG constraint maxTokens must be a positive integer, got ${String(maxTokens)}`,
+        { graphName: graph.name, maxTokens },
+      );
+    }
   }
 
   const trials: DagSingleTrialTrace[] = [];

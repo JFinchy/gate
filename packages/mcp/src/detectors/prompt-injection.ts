@@ -36,10 +36,19 @@ function walkStrings(
   value: unknown,
   path: string,
   findings: PromptInjectionFinding[],
-  seen: WeakSet<object>,
+  ancestors: WeakSet<object>,
   depth: number,
 ): void {
-  if (depth > MAX_DEPTH || value === null || value === undefined) {
+  if (depth > MAX_DEPTH) {
+    findings.push({
+      ruleId: 'depth-limit-exceeded',
+      path,
+      match: '[nesting depth exceeded]',
+      severity: 'high',
+    });
+    return;
+  }
+  if (value === null || value === undefined) {
     return;
   }
   if (typeof value === 'string') {
@@ -56,20 +65,23 @@ function walkStrings(
     }
     return;
   }
-  if (typeof value !== 'object' || seen.has(value)) {
+  if (typeof value !== 'object' || ancestors.has(value)) {
     return;
   }
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      walkStrings(value[i], `${path}[${i}]`, findings, seen, depth + 1);
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        walkStrings(value[i], `${path}[${i}]`, findings, ancestors, depth + 1);
+      }
+      return;
     }
-    return;
-  }
 
-  for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-    walkStrings(propVal, `${path}.${key}`, findings, seen, depth + 1);
+    for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+      walkStrings(propVal, `${path}.${key}`, findings, ancestors, depth + 1);
+    }
+  } finally {
+    ancestors.delete(value);
   }
 }
 

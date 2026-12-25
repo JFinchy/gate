@@ -217,5 +217,11 @@ describe('@gate/bench Pareto frontier, baseline gating & CLI', () => {
     const badArgsCode = await runCli(['run'], io);
     expect(badArgsCode).toBe(EXIT_HARNESS_ERROR);
     expect(stderr.join('\n')).toContain('GATE_SCHEMA_INVALID');
+
+    const badTrialsCode = await runCli(
+      ['run', '--golden-set', goldenPath, '--trials', '2abc', '--mock'],
+      io,
+    );
+    expect(badTrialsCode).toBe(EXIT_HARNESS_ERROR);
   });
 });

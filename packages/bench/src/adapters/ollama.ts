@@ -19,6 +19,16 @@ const OllamaResponseSchema = z.object({
   message: z
     .object({
       content: z.string().optional(),
+      tool_calls: z
+        .array(
+          z.object({
+            function: z.object({
+              name: z.string(),
+              arguments: z.union([z.record(z.unknown()), z.string()]).optional(),
+            }),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   response: z.string().optional(),
@@ -26,6 +36,29 @@ const OllamaResponseSchema = z.object({
   eval_count: z.number().optional(),
   total_duration: z.number().optional(),
 });
+
+function parseOllamaToolArgs(
+  raw: Record<string, unknown> | string | undefined,
+): Record<string, unknown> {
+  if (raw === undefined) {
+    return {};
+  }
+  if (typeof raw !== 'string') {
+    return raw;
+  }
+  if (raw.trim().length === 0) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fallback to raw payload when tool arguments are non-JSON.
+  }
+  return { raw };
+}
 
 export class OllamaAdapter implements ModelAdapter {
   public readonly provider = 'ollama' as const;
@@ -45,6 +78,18 @@ export class OllamaAdapter implements ModelAdapter {
     prompt: string,
     options?: ModelInvokeOptions,
   ): Promise<NormalizedModelResponse> {
+    if (
+      options?.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Invalid timeoutMs value for OllamaAdapter: ${String(options.timeoutMs)}`,
+        { provider: 'ollama', modelId: this.modelId, timeoutMs: options.timeoutMs },
+      );
+    }
+
     const startMs = performance.now();
     const messages = [
       ...(options?.systemPrompt !== undefined
@@ -53,22 +98,33 @@ export class OllamaAdapter implements ModelAdapter {
       { role: 'user', content: prompt },
     ];
 
-    const res = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: this.modelId.replace(/^ollama\//, ''),
-        messages,
-        stream: false,
-        options: {
-          ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-          ...(options?.maxTokens !== undefined ? { num_predict: options.maxTokens } : {}),
-        },
-      }),
-      ...(options?.timeoutMs !== undefined
-        ? { signal: AbortSignal.timeout(options.timeoutMs) }
-        : {}),
-    });
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: this.modelId.replace(/^ollama\//, ''),
+          messages,
+          stream: false,
+          options: {
+            ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+            ...(options?.maxTokens !== undefined ? { num_predict: options.maxTokens } : {}),
+          },
+        }),
+        ...(options?.timeoutMs !== undefined
+          ? { signal: AbortSignal.timeout(options.timeoutMs) }
+          : {}),
+      });
+    } catch (err) {
+      throw new GateError(
+        'GATE_INTERNAL',
+        EXIT_HARNESS_ERROR,
+        `Ollama request failed for model "${this.modelId}": ${err instanceof Error ? err.message : String(err)}`,
+        { provider: 'ollama', modelId: this.modelId },
+        { cause: err },
+      );
+    }
 
     if (!res.ok) {
       throw new GateError(
@@ -79,7 +135,20 @@ export class OllamaAdapter implements ModelAdapter {
       );
     }
 
-    const parsed = OllamaResponseSchema.safeParse(await res.json());
+    let rawJson: unknown;
+    try {
+      rawJson = await res.json();
+    } catch (err) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        'Non-JSON response payload received from Ollama',
+        { provider: 'ollama', modelId: this.modelId },
+        { cause: err },
+      );
+    }
+
+    const parsed = OllamaResponseSchema.safeParse(rawJson);
     if (!parsed.success) {
       throw new GateError(
         'GATE_SCHEMA_INVALID',
@@ -90,6 +159,10 @@ export class OllamaAdapter implements ModelAdapter {
     }
 
     const text = parsed.data.message?.content ?? parsed.data.response ?? '';
+    const toolCalls = parsed.data.message?.tool_calls?.map((tc) => ({
+      name: tc.function.name,
+      args: parseOllamaToolArgs(tc.function.arguments),
+    }));
     const inputTokens = parsed.data.prompt_eval_count ?? 0;
     const outputTokens = parsed.data.eval_count ?? 0;
     const latencyMs =
@@ -100,6 +173,7 @@ export class OllamaAdapter implements ModelAdapter {
     const pricingKey = this.modelId.startsWith('ollama/') ? this.modelId : `ollama/${this.modelId}`;
     return {
       text,
+      ...(toolCalls !== undefined && toolCalls.length > 0 ? { toolCalls } : {}),
       usage: {
         inputTokens,
         outputTokens,

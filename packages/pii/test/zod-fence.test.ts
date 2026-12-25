@@ -93,5 +93,37 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
 
     expect(mcpToolResultUnredacted).not.toHaveNoPII(fence);
     expect(mcpToolResultRedacted).toHaveNoPII(fence);
+
+    const mcpStructuredUnredacted = {
+      toolName: 'get_customer',
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: unredacted,
+      isError: false,
+    };
+    expect(mcpStructuredUnredacted).not.toHaveNoPII(fence);
+  });
+
+  it('extracts rules across Zod discriminatedUnions and rejects conflicting branch entity types', () => {
+    const UnionSchema = z.discriminatedUnion('kind', [
+      z.object({
+        kind: z.literal('person'),
+        fullName: z.string().describe('@sensitive:PERSON'),
+      }),
+      z.object({
+        kind: z.literal('company'),
+        email: z.string().describe('@sensitive:EMAIL'),
+      }),
+    ]);
+
+    expect(extractSensitiveRules(UnionSchema)).toEqual([
+      { path: ['fullName'], entityType: 'PERSON' },
+      { path: ['email'], entityType: 'EMAIL' },
+    ]);
+
+    const ConflictingUnion = z.union([
+      z.object({ contact: z.string().describe('@sensitive:EMAIL') }),
+      z.object({ contact: z.string().describe('@sensitive:PHONE') }),
+    ]);
+    expect(() => extractSensitiveRules(ConflictingUnion)).toThrowError(GateError);
   });
 });

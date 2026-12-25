@@ -26,6 +26,16 @@ const DEFAULT_IDENTITY_TOKENS: readonly string[] = [
   'gpt-3.5',
   'gemini',
   'ollama',
+  'llama',
+  'mistral',
+  'opus',
+  'deepseek',
+  'qwen',
+  'chatgpt',
+  'nova-micro',
+  'amazon',
+  'meta',
+  'google',
 ];
 
 const BinaryRubricResponseSchema = z.object({
@@ -126,10 +136,14 @@ export async function evaluateBinaryRubric(
   }
 
   const sanitizedInput = stripModelIdentity(
-    typeof params.input === 'string' ? params.input : JSON.stringify(params.input),
+    typeof params.input === 'string' ? params.input : (JSON.stringify(params.input) ?? ''),
     params.forbiddenTokens,
   );
   const sanitizedOutput = stripModelIdentity(params.candidateOutput, params.forbiddenTokens);
+  const sanitizedLabel = stripModelIdentity(
+    params.candidateLabel ?? 'candidate',
+    params.forbiddenTokens,
+  );
 
   const rubricLines = params.rubric.map((item) => `- ${item.id}: ${item.criterion}`).join('\n');
   const prompt = [
@@ -139,7 +153,7 @@ export async function evaluateBinaryRubric(
     '',
     `Task Input:\n${sanitizedInput}`,
     '',
-    `Candidate Response (${params.candidateLabel ?? 'candidate'}):\n${sanitizedOutput}`,
+    `Candidate Response (${sanitizedLabel}):\n${sanitizedOutput}`,
     '',
     `Rubric Criteria:\n${rubricLines}`,
   ].join('\n');
@@ -160,7 +174,21 @@ export async function evaluateBinaryRubric(
     };
   }
 
-  const byId = new Map(parsed.data.items.map((item) => [item.id, item]));
+  const byId = new Map<string, BinaryRubricItemResult>();
+  for (const item of parsed.data.items) {
+    if (byId.has(item.id)) {
+      return {
+        passed: false,
+        itemResults: params.rubric.map((rubricItem) => ({
+          id: rubricItem.id,
+          pass: false,
+          reason: `Judge returned duplicate verdict for rubric item "${item.id}" (fail-closed)`,
+        })),
+        error: 'Judge returned duplicate rubric item IDs',
+      };
+    }
+    byId.set(item.id, item);
+  }
   const itemResults: BinaryRubricItemResult[] = [];
   let missingIds = false;
 
@@ -218,7 +246,7 @@ export async function comparePairwiseBlind(
   params: ComparePairwiseBlindParams,
 ): Promise<PairwiseComparisonResult> {
   const sanitizedInput = stripModelIdentity(
-    typeof params.input === 'string' ? params.input : JSON.stringify(params.input),
+    typeof params.input === 'string' ? params.input : (JSON.stringify(params.input) ?? ''),
     params.forbiddenTokens,
   );
   const cleanA = stripModelIdentity(params.outputA, params.forbiddenTokens);

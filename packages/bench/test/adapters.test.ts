@@ -185,4 +185,58 @@ describe('@gate/bench model adapters', () => {
     expect(result.text).toBe('Order found');
     expect(result.latencyMs).toBe(25);
   });
+
+  it('extracts Ollama tool_calls, maps network failures to GateError, and forwards Bedrock timeoutMs', async () => {
+    const toolOllama = new OllamaAdapter({
+      modelId: 'llama3.2',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            message: {
+              content: '',
+              tool_calls: [
+                { function: { name: 'get_order_invoice', arguments: { orderId: 'ORD-55' } } },
+              ],
+            },
+            prompt_eval_count: 80,
+            eval_count: 20,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+
+    const ollamaToolsRes = await toolOllama.invoke('Check ORD-55');
+    expect(ollamaToolsRes.toolCalls).toEqual([
+      { name: 'get_order_invoice', args: { orderId: 'ORD-55' } },
+    ]);
+
+    const failingOllama = new OllamaAdapter({
+      modelId: 'llama3.2',
+      fetchImpl: async () => {
+        throw new TypeError('connect ECONNREFUSED');
+      },
+    });
+    await expect(failingOllama.invoke('ping')).rejects.toMatchObject({
+      code: 'GATE_INTERNAL',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    let capturedAbortSignal: AbortSignal | undefined;
+    const bedrockWithTimeout = new BedrockConverseAdapter({
+      modelId: 'amazon.nova-lite-v1:0',
+      client: {
+        send: async (_cmd, opts) => {
+          capturedAbortSignal = opts?.abortSignal;
+          return {
+            output: { message: { role: 'assistant', content: [{ text: 'ok' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            $metadata: { httpStatusCode: 200 },
+          } as ConverseCommandOutput;
+        },
+      },
+    });
+    await bedrockWithTimeout.invoke('ping', { timeoutMs: 2500 });
+    expect(capturedAbortSignal).toBeInstanceOf(AbortSignal);
+  });
 });

@@ -56,6 +56,14 @@ Every package in `@gate` shares a single **Golden Set + Baseline Diffing contrac
 
 ## Quick Start
 
+### 0. Run the 30-Second Offline Demo (`examples/order-support-demo`)
+
+Watch `@gate/mcp`, `@gate/pii`, `@gate/dag`, `@gate/bench`, and `@gate/core` run end-to-end with zero API keys in under 5 seconds:
+
+```bash
+pnpm install && pnpm build && pnpm demo
+```
+
 ### 1. Test & Fuzz an MCP Server (`@gate/mcp`)
 
 ```bash
@@ -182,10 +190,11 @@ Clusters: 2x wrong_route   |  1x schema_mismatch
 
 | Sprint | Package(s) | Status |
 | :--- | :--- | :--- |
-| **Sprint 1** | `@gate/core` — Golden Set Zod schema, `pass^k` math, baseline differ, reporter | In Progress |
-| **Sprint 2** | `@gate/mcp` — Vitest matchers, wire interceptor, LLM fuzzer, standalone CLI | Planned |
-| **Sprint 3** | `@gate/pii` — Rust `napi-rs` reversible pseudonymizer + Zod wrapper | Planned |
-| **Sprint 4** | `@gate/dag` & `@gate/bench` — Trajectory runner + Bedrock Converse Pareto bench | Planned |
+| **Sprint 1** | `@gate/core` — Golden Set Zod schema, `pass^k` math, baseline differ, reporter | Completed |
+| **Sprint 2** | `@gate/mcp` — Vitest matchers, wire interceptor, LLM fuzzer, standalone CLI | Completed |
+| **Sprint 3** | `@gate/pii` — Rust `napi-rs` reversible pseudonymizer + Zod wrapper | Completed |
+| **Sprint 4** | `@gate/dag` & `@gate/bench` — Trajectory runner + Bedrock Converse Pareto bench | Completed |
+| **Sprint 5** | `examples/order-support-demo` — 100% offline 4-package validation & `pnpm demo` CI gate | Completed |
 
 ---
 

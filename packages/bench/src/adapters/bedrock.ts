@@ -14,7 +14,10 @@ import {
 import { type ModelPrice, estimateCostUsd } from '../pricing.js';
 
 export interface BedrockClientLike {
-  send: (command: ConverseCommand) => Promise<ConverseCommandOutput>;
+  send: (
+    command: ConverseCommand,
+    options?: { abortSignal: AbortSignal },
+  ) => Promise<ConverseCommandOutput>;
 }
 
 export interface BedrockConverseAdapterOptions {
@@ -71,6 +74,18 @@ export class BedrockConverseAdapter implements ModelAdapter {
     prompt: string,
     options?: ModelInvokeOptions,
   ): Promise<NormalizedModelResponse> {
+    if (
+      options?.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Invalid timeoutMs value for BedrockConverseAdapter: ${String(options.timeoutMs)}`,
+        { provider: 'bedrock', modelId: this.modelId, timeoutMs: options.timeoutMs },
+      );
+    }
+
     const commandInput: ConverseCommandInput = {
       modelId: this.modelId,
       messages: [
@@ -93,7 +108,11 @@ export class BedrockConverseAdapter implements ModelAdapter {
     const startMs = performance.now();
     let response: ConverseCommandOutput;
     try {
-      response = await this.getClient().send(new ConverseCommand(commandInput));
+      const sendOptions =
+        options?.timeoutMs !== undefined
+          ? { abortSignal: AbortSignal.timeout(options.timeoutMs) }
+          : undefined;
+      response = await this.getClient().send(new ConverseCommand(commandInput), sendOptions);
     } catch (err) {
       if (isMissingCredentialsError(err)) {
         throw new GateError(

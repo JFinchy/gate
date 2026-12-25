@@ -14,7 +14,7 @@ export interface GateMcpMatchers<R = unknown> {
 }
 
 declare module 'vitest' {
-  interface Assertion<T> extends GateMcpMatchers<T> {}
+  interface Assertion<T> extends GateMcpMatchers<void> {}
   interface AsymmetricMatchersContaining extends GateMcpMatchers {}
 }
 

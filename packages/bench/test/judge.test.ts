@@ -149,4 +149,51 @@ describe('@gate/bench blind binary-rubric judge', () => {
     expect(result.summaries[0]?.summary.clusters.rubric_fail).toBe(1);
     expect(result.exitCode).toBe(1);
   });
+
+  it('fails closed on duplicate rubric item IDs and exits 1 on non-critical failures without baseline', async () => {
+    const duplicateJudge = new MockModelAdapter({
+      modelId: 'dup-judge',
+      defaultResponse: JSON.stringify({
+        items: [
+          { id: 'r1', pass: false, reason: 'missed' },
+          { id: 'r1', pass: true, reason: 'spoofed override' },
+        ],
+      }),
+    });
+
+    const dupResult = await evaluateBinaryRubric(duplicateJudge, {
+      input: 'Check status',
+      candidateOutput: 'Status ok',
+      candidateLabel: 'claude-3-5-sonnet-candidate',
+      rubric: [{ id: 'r1', criterion: 'Mentions status', weight: 1, critical: true }],
+    });
+    expect(dupResult.passed).toBe(false);
+    expect(dupResult.error).toContain('duplicate');
+
+    const nonCriticalGoldenSet: GoldenSet = {
+      schemaVersion: '1.0',
+      name: 'non-critical-suite',
+      cases: [
+        {
+          id: 'nc-1',
+          input: 'Check ORD-2',
+          tags: ['happy-path'],
+          critical: false,
+          expected: { mustContainFacts: ['ORD-2', 'paid'] },
+          rubric: [],
+        },
+      ],
+    };
+
+    const failingModel = new MockModelAdapter({
+      modelId: 'custom-model-v9',
+      defaultResponse: { text: 'No record', latencyMs: 15 },
+    });
+
+    const res = await runBenchmark({
+      goldenSet: nonCriticalGoldenSet,
+      models: [failingModel],
+    });
+    expect(res.exitCode).toBe(1);
+  });
 });

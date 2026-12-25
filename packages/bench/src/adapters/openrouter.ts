@@ -89,6 +89,18 @@ export class OpenRouterAdapter implements ModelAdapter {
       );
     }
 
+    if (
+      options?.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Invalid timeoutMs value for OpenRouterAdapter: ${String(options.timeoutMs)}`,
+        { provider: 'openrouter', modelId: this.modelId, timeoutMs: options.timeoutMs },
+      );
+    }
+
     const startMs = performance.now();
     const messages = [
       ...(options?.systemPrompt !== undefined
@@ -97,22 +109,33 @@ export class OpenRouterAdapter implements ModelAdapter {
       { role: 'user', content: prompt },
     ];
 
-    const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: this.modelId,
-        messages,
-        ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-        ...(options?.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
-      }),
-      ...(options?.timeoutMs !== undefined
-        ? { signal: AbortSignal.timeout(options.timeoutMs) }
-        : {}),
-    });
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: this.modelId,
+          messages,
+          ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+          ...(options?.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+        }),
+        ...(options?.timeoutMs !== undefined
+          ? { signal: AbortSignal.timeout(options.timeoutMs) }
+          : {}),
+      });
+    } catch (err) {
+      throw new GateError(
+        'GATE_INTERNAL',
+        EXIT_HARNESS_ERROR,
+        `OpenRouter request failed for model "${this.modelId}": ${err instanceof Error ? err.message : String(err)}`,
+        { provider: 'openrouter', modelId: this.modelId },
+        { cause: err },
+      );
+    }
 
     if (res.status === 401 || res.status === 403) {
       throw new GateError(
@@ -132,7 +155,20 @@ export class OpenRouterAdapter implements ModelAdapter {
       );
     }
 
-    const parsed = OpenRouterResponseSchema.safeParse(await res.json());
+    let rawJson: unknown;
+    try {
+      rawJson = await res.json();
+    } catch (err) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        'Non-JSON response payload received from OpenRouter',
+        { provider: 'openrouter', modelId: this.modelId },
+        { cause: err },
+      );
+    }
+
+    const parsed = OpenRouterResponseSchema.safeParse(rawJson);
     if (!parsed.success) {
       throw new GateError(
         'GATE_SCHEMA_INVALID',

@@ -1,8 +1,12 @@
 import { EXIT_HARNESS_ERROR, GateError, type PiiFinding, type PiiScanner } from '@gate/core';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { getDefaultPiiScanner } from './detectors/pii.js';
 import { type PromptInjectionFinding, scanPromptInjection } from './detectors/prompt-injection.js';
+import { detectStackTrace } from './detectors/stack-trace.js';
 import { estimateTokens } from './detectors/tokens.js';
 import type { McpHarness, McpToolCallResult } from './types.js';
+
+export { detectStackTrace } from './detectors/stack-trace.js';
 
 export type FuzzCaseKind =
   | 'stringified_number'
@@ -39,24 +43,6 @@ export interface FuzzToolOptions {
   scanner?: PiiScanner | undefined;
   checkPii?: boolean | undefined;
   checkInjection?: boolean | undefined;
-}
-
-const STACK_TRACE_PATTERNS: readonly RegExp[] = [
-  /\bat\s+[^\n]{1,256}\([^\n]{1,256}:\d+:\d+\)/,
-  /Error:[^\n]{0,256}\n\s+at\s+/,
-  /Traceback \(most recent call last\):/,
-  /goroutine \d+ \[running\]:/,
-  /\bpanic:/,
-];
-
-function detectStackTrace(text: string): string | undefined {
-  for (const pattern of STACK_TRACE_PATTERNS) {
-    const match = text.match(pattern);
-    if (match !== null) {
-      return match[0].slice(0, 200);
-    }
-  }
-  return undefined;
 }
 
 function defaultValueForSchemaType(propSchema: { type?: unknown } | undefined): unknown {
@@ -154,11 +140,55 @@ export function generateAdversarialPayloads(
   return payloads;
 }
 
-function extractResponseText(result: McpToolCallResult): string {
+function sanitizeValueForReport(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return value.length > 512
+      ? `${value.slice(0, 512)}...[truncated ${value.length} chars]`
+      : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValueForReport(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeValueForReport(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function sanitizeInputForReport(args: Record<string, unknown>): Record<string, unknown> {
+  return sanitizeValueForReport(args) as Record<string, unknown>;
+}
+
+function diffStderr(prevStderr: string, nextStderr: string): string {
+  if (nextStderr.startsWith(prevStderr)) {
+    return nextStderr.slice(prevStderr.length);
+  }
+  return nextStderr;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractResponseText(result: McpToolCallResult, stderrDelta: string): string {
   const blockTexts = result.content
     .map((block) => (typeof block.text === 'string' ? block.text : JSON.stringify(block)))
     .join('\n');
-  return `${blockTexts}\n${result.stderr}`.trim();
+  const structuredText =
+    result.structuredContent !== undefined ? (JSON.stringify(result.structuredContent) ?? '') : '';
+  return `${blockTexts}\n${structuredText}\n${stderrDelta}`.trim();
 }
 
 export async function fuzzTool(
@@ -196,49 +226,76 @@ export async function fuzzTool(
   }> = [];
 
   for (const { caseKind, args } of payloads) {
+    const prevStderr = harness.getStderr();
+    const safeArgs = sanitizeInputForReport(args);
     let result: McpToolCallResult;
     try {
       result = await harness.callTool(toolName, args);
     } catch (err) {
-      const errText = err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err);
-      crashes.push({
-        caseKind,
-        input: args,
-        reason: err instanceof Error ? err.message : String(err),
-        snippet: errText.slice(0, 200),
-      });
-      const leakedInErr = detectStackTrace(errText);
+      const stderrDelta = diffStderr(prevStderr, harness.getStderr());
+      const errMessage = err instanceof Error ? err.message : String(err);
+      const errData =
+        err instanceof McpError && err.data !== undefined ? (JSON.stringify(err.data) ?? '') : '';
+      const serverErrText = `${errMessage}\n${errData}\n${stderrDelta}`.trim();
+
+      const leakedInErr = detectStackTrace(serverErrText);
       if (leakedInErr !== undefined) {
         stackTraceLeaks.push({
           caseKind,
-          input: args,
+          input: safeArgs,
           reason: 'Stack trace leaked in MCP error response',
           snippet: leakedInErr,
         });
       }
+
+      const isSafeInvalidParams =
+        err instanceof McpError &&
+        err.code === ErrorCode.InvalidParams &&
+        leakedInErr === undefined;
+
+      if (!isSafeInvalidParams) {
+        crashes.push({
+          caseKind,
+          input: safeArgs,
+          reason: errMessage,
+          snippet: serverErrText.slice(0, 200),
+        });
+      }
+
+      if (harness.pid !== undefined && !isPidAlive(harness.pid)) {
+        break;
+      }
       continue;
     }
 
-    const combinedText = extractResponseText(result);
+    const stderrDelta = diffStderr(prevStderr, result.stderr);
+    const combinedText = extractResponseText(result, stderrDelta);
     const traceSnippet = detectStackTrace(combinedText);
     if (traceSnippet !== undefined) {
       stackTraceLeaks.push({
         caseKind,
-        input: args,
+        input: safeArgs,
         reason: 'Stack trace leaked in tool output or stderr',
         snippet: traceSnippet,
       });
     }
 
+    const payloadToScan = {
+      content: result.content,
+      ...(result.structuredContent !== undefined
+        ? { structuredContent: result.structuredContent }
+        : {}),
+    };
+
     if (checkPii) {
-      const foundPii = scanner.scan(result.content);
+      const foundPii = scanner.scan(payloadToScan);
       if (foundPii.length > 0) {
         piiFindings.push({ caseKind, findings: foundPii });
       }
     }
 
     if (checkInjection) {
-      const foundInj = scanPromptInjection(result.content);
+      const foundInj = scanPromptInjection(payloadToScan);
       if (foundInj.length > 0) {
         injectionFindings.push({ caseKind, findings: foundInj });
       }

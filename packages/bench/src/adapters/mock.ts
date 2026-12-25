@@ -50,7 +50,7 @@ export class MockModelAdapter implements ModelAdapter {
     if (this.options.handler !== undefined) {
       spec = await this.options.handler(prompt, invokeOptions);
     } else if (this.options.responses !== undefined) {
-      if (this.options.responses[prompt] !== undefined) {
+      if (Object.hasOwn(this.options.responses, prompt)) {
         spec = this.options.responses[prompt];
       } else {
         for (const [needle, candidate] of Object.entries(this.options.responses)) {

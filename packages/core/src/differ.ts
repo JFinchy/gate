@@ -6,7 +6,7 @@ import {
   GatePolicySchema,
   type SliceDiff,
 } from './contracts/baseline.js';
-import { EXIT_ASSERTION_FAILURE, EXIT_PASS } from './errors.js';
+import { EXIT_ASSERTION_FAILURE, EXIT_HARNESS_ERROR, EXIT_PASS, GateError } from './errors.js';
 
 export const FLOAT_EPSILON = 1e-9;
 
@@ -46,10 +46,16 @@ export function diffBaseline(
   baseline: EvalSummary,
   policy?: Partial<GatePolicy>,
 ): BaselineDiffResult {
-  const resolved = GatePolicySchema.parse({
+  const parsedPolicy = GatePolicySchema.safeParse({
     ...DEFAULT_GATE_POLICY,
     ...policy,
   });
+  if (!parsedPolicy.success) {
+    throw new GateError('GATE_SCHEMA_INVALID', EXIT_HARNESS_ERROR, 'Invalid gate policy', {
+      issues: parsedPolicy.error.issues,
+    });
+  }
+  const resolved = parsedPolicy.data;
 
   const gates: GateCheckResult[] = [];
 

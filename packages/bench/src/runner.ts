@@ -60,7 +60,7 @@ function formatCasePrompt(input: unknown): string {
   if (typeof input === 'string') {
     return input;
   }
-  return JSON.stringify(input);
+  return JSON.stringify(input) ?? '';
 }
 
 function evaluateDeterministicChecks(
@@ -174,7 +174,11 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
             input: goldenCase.input,
             candidateOutput: response.text,
             rubric: goldenCase.rubric,
-            forbiddenTokens: options.forbiddenIdentityTokens,
+            forbiddenTokens: [
+              model.modelId,
+              model.provider,
+              ...(options.forbiddenIdentityTokens ?? []),
+            ],
           });
           if (!rubricResult.passed) {
             passed = false;
@@ -249,7 +253,8 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
   const exitCode: GateExitCode =
     diff !== undefined
       ? diff.exitCode
-      : primaryEntry.summary.criticalPassed < primaryEntry.summary.criticalTotal
+      : primaryEntry.summary.criticalPassed < primaryEntry.summary.criticalTotal ||
+          primaryEntry.summary.passCaretK < 1
         ? EXIT_ASSERTION_FAILURE
         : EXIT_PASS;
 

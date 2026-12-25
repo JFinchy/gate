@@ -1,3 +1,4 @@
+import { GateError, type PiiScanner } from '@gate/core';
 import { describe, expect, it } from 'vitest';
 import { type DagGraph, injectNodeFailure, mockTool, runDag } from '../src/index.js';
 import '../src/vitest.js';
@@ -161,5 +162,84 @@ describe('@gate/dag runner and trajectory matchers', () => {
     expect(trace.passAtK).toBe(1);
     expect(trace.passCaretK).toBe(0);
     expect(trace.trials.map((t) => t.passed)).toEqual([true, false, true]);
+  });
+
+  it('catches forbidden tool in later trials, validates constraints, handles max_tokens break, and redacts piiScanner input', async () => {
+    let runIdx = 0;
+    const sneakingGraph: DagGraph = {
+      name: 'sneak-forbidden-on-trial-2',
+      entryNode: 'router',
+      tools: {
+        issue_refund_tool: async () => ({ refunded: true }),
+      },
+      nodes: {
+        router: {
+          id: 'router',
+          run: async ({ callTool }) => {
+            runIdx += 1;
+            if (runIdx === 2) {
+              await callTool('issue_refund_tool');
+            }
+            return { output: 'ok', nextNode: null, tokensIn: 10, tokensOut: 10 };
+          },
+        },
+      },
+    };
+
+    const sneakTrace = await runDag(sneakingGraph, { input: 'refund', trials: 2 });
+    expect(() => expect(sneakTrace).not.toVisit('issue_refund_tool')).toThrow();
+    expect(() => expect(undefined).not.toVisit('issue_refund_tool')).toThrow();
+
+    const seenInputs: unknown[] = [];
+    let disposed = false;
+    const scanner: PiiScanner = {
+      scan: () => [],
+      redact: <T>(payload: T) => {
+        const redacted =
+          payload !== null && typeof payload === 'object' && 'email' in payload
+            ? ({ ...payload, email: '[EMAIL_1]' } as T)
+            : payload;
+        return {
+          redacted,
+          findings: [{ entityType: 'EMAIL', path: '$.email', redactedToken: '[EMAIL_1]' }],
+          session: {
+            sessionId: 's-1',
+            tokenCount: 1,
+            dispose: () => {
+              disposed = true;
+            },
+          },
+        };
+      },
+      rehydrate: (text) => text,
+    };
+    const piiGraph: DagGraph = {
+      name: 'pii-graph',
+      entryNode: 'start',
+      nodes: {
+        start: {
+          id: 'start',
+          run: async ({ input }) => {
+            seenInputs.push(input);
+            return { output: 'done', nextNode: null, tokensIn: 60, tokensOut: 60 };
+          },
+        },
+      },
+    };
+    const piiTrace = await runDag(piiGraph, {
+      input: { email: 'jane.doe@example.com' },
+      piiScanner: scanner,
+      constraints: { maxTokens: 100 },
+    });
+    expect(seenInputs[0]).toEqual({ email: '[EMAIL_1]' });
+    expect(disposed).toBe(true);
+    expect(piiTrace.events.some((e) => e.type === 'pii_detected')).toBe(true);
+    expect(piiTrace.loopBroken).toBe(true);
+    expect(piiTrace.trials[0]?.loopBreakReason).toBe('max_tokens');
+    expect(piiTrace).toTripLoopBreakerWithin({ maxTokens: 100 });
+
+    await expect(
+      runDag(piiGraph, { input: 'x', constraints: { maxHops: Number.NaN } }),
+    ).rejects.toBeInstanceOf(GateError);
   });
 });

@@ -60,6 +60,7 @@ describe('@gate/core trial math', () => {
     expect(input).toEqual(snapshot);
     expect(computePercentile([], 95)).toBe(0);
     expect(() => computePercentile(input, 0)).toThrowError(GateError);
+    expect(() => computePercentile([10, Number.NaN, 30], 95)).toThrowError(GateError);
   });
 
   it('summarizes an eval run into slices, clusters, p95 latency, and cost per 1k runs', () => {
