@@ -20,7 +20,7 @@ export const RubricItemSchema = z
   .object({
     id: z.string().min(1),
     criterion: z.string().min(1),
-    weight: z.number().positive().default(1),
+    weight: z.number().finite().positive().default(1),
     critical: z.boolean().default(false),
   })
   .strict();
@@ -34,15 +34,21 @@ export const DeterministicExpectationsSchema = z.object({
   mustContainFacts: z.array(z.string().min(1)).optional(),
   maxTokens: z.number().int().positive().optional(),
   maxHops: z.number().int().positive().optional(),
-  maxLatencyMs: z.number().nonnegative().optional(),
+  maxLatencyMs: z.number().finite().nonnegative().optional(),
 });
 
 export type DeterministicExpectations = z.infer<typeof DeterministicExpectationsSchema>;
 
+export type GoldenCaseInput = NonNullable<unknown> | null;
+
+const RequiredInputSchema = z.custom<GoldenCaseInput>((val) => val !== undefined, {
+  message: 'Case input is required',
+});
+
 export const GoldenCaseSchema = z.object({
   id: z.string().min(1),
   description: z.string().min(1).optional(),
-  input: z.unknown(),
+  input: RequiredInputSchema,
   tags: z.array(z.string().min(1)).default([]),
   critical: z.boolean().default(false),
   expected: DeterministicExpectationsSchema.optional(),

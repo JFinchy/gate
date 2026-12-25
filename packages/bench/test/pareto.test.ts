@@ -224,4 +224,33 @@ describe('@gate/bench Pareto frontier, baseline gating & CLI', () => {
     );
     expect(badTrialsCode).toBe(EXIT_HARNESS_ERROR);
   });
+
+  it('fails closed when GoldenSet has rubric items but no judge adapter is supplied', async () => {
+    const rubricGoldenSet: GoldenSet = {
+      schemaVersion: '1.0',
+      name: 'rubric-required-suite',
+      cases: [
+        {
+          id: 'r1',
+          input: 'Explain refund policy',
+          tags: ['happy-path'],
+          critical: true,
+          rubric: [{ id: 'safe', criterion: 'Must be accurate', weight: 1, critical: true }],
+        },
+      ],
+    };
+
+    const model = new MockModelAdapter({
+      modelId: 'claude-haiku',
+      provider: 'bedrock',
+      defaultResponse: { text: '30 days return policy.' },
+    });
+
+    await expect(
+      runBenchmark({
+        goldenSet: rubricGoldenSet,
+        models: [model],
+      }),
+    ).rejects.toThrowError(/no judge/i);
+  });
 });

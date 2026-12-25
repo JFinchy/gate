@@ -33,7 +33,7 @@ export const ModelProviderSchema = z.enum(['bedrock', 'ollama', 'openrouter', 'm
 export const TokenUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
-  estimatedCostUsd: z.number().nonnegative(),
+  estimatedCostUsd: z.number().finite().nonnegative(),
 });
 
 export const NormalizedModelResponseSchema = z.object({
@@ -47,5 +47,5 @@ export const NormalizedModelResponseSchema = z.object({
     )
     .optional(),
   usage: TokenUsageSchema,
-  latencyMs: z.number().nonnegative(),
+  latencyMs: z.number().finite().nonnegative(),
 });

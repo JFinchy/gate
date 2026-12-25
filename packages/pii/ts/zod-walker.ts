@@ -1,5 +1,5 @@
 import { EXIT_HARNESS_ERROR, GateError } from '@gate/core';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { SensitiveRule } from './native.js';
 
 const SENSITIVE_TAG_RE = /@sensitive:([A-Z][A-Z0-9_]*)/;
@@ -10,12 +10,16 @@ interface ZodDefLike {
   schema?: z.ZodTypeAny | undefined;
   type?: z.ZodTypeAny | undefined;
   valueType?: z.ZodTypeAny | undefined;
+  shape?: Record<string, z.ZodTypeAny> | (() => Record<string, z.ZodTypeAny>) | undefined;
+  catchall?: z.ZodTypeAny | undefined;
+  getter?: (() => z.ZodTypeAny) | undefined;
   options?: readonly z.ZodTypeAny[] | Map<unknown, z.ZodTypeAny> | undefined;
   left?: z.ZodTypeAny | undefined;
   right?: z.ZodTypeAny | undefined;
   in?: z.ZodTypeAny | undefined;
   out?: z.ZodTypeAny | undefined;
   items?: readonly z.ZodTypeAny[] | undefined;
+  rest?: z.ZodTypeAny | null | undefined;
 }
 
 function parseSensitiveEntity(description: string | undefined): string | undefined {
@@ -51,11 +55,15 @@ function unwrapSchema(
         typeName === 'ZodNullable' ||
         typeName === 'ZodDefault' ||
         typeName === 'ZodCatch' ||
-        typeName === 'ZodReadonly' ||
-        typeName === 'ZodBranded') &&
+        typeName === 'ZodReadonly') &&
       def.innerType !== undefined
     ) {
       current = def.innerType;
+      entityType = parseSensitiveEntity(current.description) ?? entityType;
+      continue;
+    }
+    if (typeName === 'ZodBranded' && def.type !== undefined) {
+      current = def.type;
       entityType = parseSensitiveEntity(current.description) ?? entityType;
       continue;
     }
@@ -74,12 +82,26 @@ function walkZodSchema(
   schema: z.ZodTypeAny,
   path: string[],
   rules: SensitiveRule[],
+  activeLazies: Set<object>,
   inheritedEntity?: string,
 ): void {
   const { inner, entityType } = unwrapSchema(schema, inheritedEntity);
   const def = inner._def as ZodDefLike;
 
-  if (inner instanceof z.ZodObject) {
+  if (def.typeName === 'ZodLazy' && typeof def.getter === 'function') {
+    if (activeLazies.has(inner)) {
+      return;
+    }
+    activeLazies.add(inner);
+    try {
+      walkZodSchema(def.getter(), path, rules, activeLazies, entityType);
+    } finally {
+      activeLazies.delete(inner);
+    }
+    return;
+  }
+
+  if (def.typeName === 'ZodObject') {
     if (entityType !== undefined) {
       throw new GateError(
         'GATE_PII_FAIL_CLOSED',
@@ -87,21 +109,41 @@ function walkZodSchema(
         `Cannot apply @sensitive:${entityType} directly to a ZodObject container at "${path.join('.') || '$'}"; annotate leaf fields instead.`,
       );
     }
-    const shape = inner.shape as Record<string, z.ZodTypeAny>;
+    const rawShape = def.shape;
+    const shape = typeof rawShape === 'function' ? rawShape() : (rawShape ?? {});
     for (const [key, fieldSchema] of Object.entries(shape)) {
-      walkZodSchema(fieldSchema, [...path, key], rules);
+      walkZodSchema(fieldSchema, [...path, key], rules, activeLazies);
+    }
+    if (def.catchall !== undefined) {
+      const catchallTypeName = (def.catchall._def as ZodDefLike).typeName;
+      if (catchallTypeName !== 'ZodNever') {
+        walkZodSchema(def.catchall, [...path, '*'], rules, activeLazies);
+      }
     }
     return;
   }
 
-  if (inner instanceof z.ZodArray) {
-    const element = inner.element as z.ZodTypeAny;
-    walkZodSchema(element, [...path, '*'], rules, entityType);
+  if (def.typeName === 'ZodArray' && def.type !== undefined) {
+    walkZodSchema(def.type, [...path, '*'], rules, activeLazies, entityType);
     return;
   }
 
   if (def.typeName === 'ZodRecord' && def.valueType !== undefined) {
-    walkZodSchema(def.valueType, [...path, '*'], rules, entityType);
+    walkZodSchema(def.valueType, [...path, '*'], rules, activeLazies, entityType);
+    return;
+  }
+
+  if (def.typeName === 'ZodMap' || def.typeName === 'ZodSet') {
+    const hasNestedSensitive =
+      entityType !== undefined ||
+      (def.valueType !== undefined && extractSensitiveRules(def.valueType).length > 0);
+    if (hasNestedSensitive) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `Unsupported non-JSON container "${def.typeName}" with @sensitive annotation at "${path.join('.') || '$'}".`,
+      );
+    }
     return;
   }
 
@@ -111,19 +153,24 @@ function walkZodSchema(
   ) {
     const branchList = Array.isArray(def.options) ? def.options : Array.from(def.options.values());
     for (const branch of branchList) {
-      walkZodSchema(branch, path, rules, entityType);
+      walkZodSchema(branch, path, rules, activeLazies, entityType);
     }
     return;
   }
 
   if (def.typeName === 'ZodIntersection' && def.left !== undefined && def.right !== undefined) {
-    walkZodSchema(def.left, path, rules, entityType);
-    walkZodSchema(def.right, path, rules, entityType);
+    walkZodSchema(def.left, path, rules, activeLazies, entityType);
+    walkZodSchema(def.right, path, rules, activeLazies, entityType);
     return;
   }
 
-  if (def.typeName === 'ZodPipeline' && def.out !== undefined) {
-    walkZodSchema(def.out, path, rules, entityType);
+  if (def.typeName === 'ZodPipeline') {
+    if (def.in !== undefined) {
+      walkZodSchema(def.in, path, rules, activeLazies, entityType);
+    }
+    if (def.out !== undefined) {
+      walkZodSchema(def.out, path, rules, activeLazies, entityType);
+    }
     return;
   }
 
@@ -131,13 +178,23 @@ function walkZodSchema(
     for (let i = 0; i < def.items.length; i += 1) {
       const itemSchema = def.items[i];
       if (itemSchema !== undefined) {
-        walkZodSchema(itemSchema, [...path, String(i)], rules, entityType);
+        walkZodSchema(itemSchema, [...path, String(i)], rules, activeLazies, entityType);
       }
+    }
+    if (def.rest !== undefined && def.rest !== null) {
+      walkZodSchema(def.rest, [...path, '*'], rules, activeLazies, entityType);
     }
     return;
   }
 
-  if (entityType !== undefined && path.length > 0) {
+  if (entityType !== undefined) {
+    if (path.length === 0) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `Root-level @sensitive:${entityType} primitive schemas are not supported; wrap the field in a ZodObject.`,
+      );
+    }
     rules.push({
       path,
       entityType,
@@ -147,7 +204,7 @@ function walkZodSchema(
 
 export function extractSensitiveRules(schema: z.ZodTypeAny): SensitiveRule[] {
   const rawRules: SensitiveRule[] = [];
-  walkZodSchema(schema, [], rawRules);
+  walkZodSchema(schema, [], rawRules, new Set<object>());
 
   const seenByPath = new Map<string, SensitiveRule>();
   for (const rule of rawRules) {

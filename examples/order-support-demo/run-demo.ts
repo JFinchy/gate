@@ -10,6 +10,8 @@ import {
   runBenchmark,
 } from '@gate/bench';
 import {
+  EXIT_ASSERTION_FAILURE,
+  EXIT_PASS,
   type GateExitCode,
   type GoldenCase,
   formatTerminalReport,
@@ -226,10 +228,54 @@ function isDirectInvocation(): boolean {
   }
 }
 
+export function validateDemoReport(report: DemoRunReport): string[] {
+  const failures: string[] = [];
+  if (report.mcp.fuzzReport.stackTraceLeaks.length === 0) {
+    failures.push('MCP demo did not detect deliberate stack-trace leak');
+  }
+  if (report.mcp.fuzzReport.piiFindings.length === 0) {
+    failures.push('MCP demo did not detect deliberate PII leak');
+  }
+  if (report.mcp.injectionCount === 0) {
+    failures.push('MCP demo did not detect deliberate prompt injection');
+  }
+  if (report.pii.redactedName !== '[PERSON_1]' || report.pii.redactedEmail !== '[EMAIL_1]') {
+    failures.push('PII demo did not redact sensitive fields to [PERSON_1]/[EMAIL_1]');
+  }
+  if (!report.pii.rehydratedText.includes('Jane Doe')) {
+    failures.push('PII demo did not rehydrate customer name');
+  }
+  const expectedPath = ['router', 'billing_agent', 'fallback_handler'];
+  if (
+    report.dag.trace.visitedPath.length !== expectedPath.length ||
+    report.dag.trace.visitedPath.some((node, idx) => node !== expectedPath[idx])
+  ) {
+    failures.push(`DAG demo unexpected path: [${report.dag.trace.visitedPath.join(' -> ')}]`);
+  }
+  if (report.dag.trace.visitedTools.includes('issue_refund_tool')) {
+    failures.push('DAG demo invoked forbidden tool issue_refund_tool');
+  }
+  if (report.dag.trace.passCaretK !== 1) {
+    failures.push(`DAG demo pass^3 expected 1, got ${String(report.dag.trace.passCaretK)}`);
+  }
+  if (report.bench.exitCode !== EXIT_PASS || report.bench.diff?.passed !== true) {
+    failures.push(`Bench demo failed baseline gate (exitCode=${String(report.bench.exitCode)})`);
+  }
+  return failures;
+}
+
 if (isDirectInvocation()) {
   runOrderSupportDemo()
     .then((report) => {
-      process.exitCode = report.bench.exitCode as GateExitCode;
+      const failures = validateDemoReport(report);
+      if (failures.length > 0) {
+        for (const failure of failures) {
+          console.error(`Demo invariant failed: ${failure}`);
+        }
+        process.exitCode = EXIT_ASSERTION_FAILURE as GateExitCode;
+        return;
+      }
+      process.exitCode = EXIT_PASS as GateExitCode;
     })
     .catch((err) => {
       console.error('Demo failed:', err);

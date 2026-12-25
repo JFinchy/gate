@@ -169,4 +169,60 @@ describe('@gate/core baseline differ', () => {
       expect((err as GateError).exitCode).toBe(2);
     }
   });
+
+  it('rejects NaN metrics, Infinity policy limits, and mismatched k', () => {
+    const baseline = makeSummary({ p95LatencyMs: 0, costPer1kRunsUsd: 0 });
+    expect(() =>
+      diffBaseline(makeSummary({ costPer1kRunsUsd: Number.NaN }), baseline),
+    ).toThrowError(GateError);
+    expect(() =>
+      diffBaseline(makeSummary(), makeSummary(), {
+        maxLatencyIncreasePct: Number.POSITIVE_INFINITY,
+      }),
+    ).toThrowError(GateError);
+    expect(() => diffBaseline(makeSummary({ k: 1 }), makeSummary({ k: 3 }))).toThrowError(
+      GateError,
+    );
+  });
+
+  it('flags dropped passing critical cases and resists Object.prototype key collisions', () => {
+    const baseline = makeSummary();
+    const dropped = makeSummary({
+      criticalTotal: 0,
+      criticalPassed: 0,
+      cases: {
+        'noncrit-1': {
+          critical: false,
+          passed: true,
+          passAtK: 1,
+          passCaretK: 1,
+          tags: ['adversarial'],
+        },
+      },
+    });
+    const droppedDiff = diffBaseline(dropped, baseline);
+    expect(droppedDiff.passed).toBe(false);
+    expect(droppedDiff.criticalRegressions).toEqual(['crit-1']);
+
+    const protoCurrent = makeSummary({
+      cases: {
+        ...baseline.cases,
+        toString: {
+          critical: true,
+          passed: false,
+          passAtK: 0 as const,
+          passCaretK: 0 as const,
+          tags: ['happy-path'],
+        },
+      },
+    });
+    const protoDiff = diffBaseline(protoCurrent, baseline, {
+      sliceThresholds: {
+        toString: { minPassCaretK: 0.9 },
+      },
+    });
+    expect(protoDiff.passed).toBe(false);
+    expect(protoDiff.criticalRegressions).toContain('toString');
+    expect(protoDiff.gates.find((g) => g.name === 'Slice: toString')?.passed).toBe(false);
+  });
 });

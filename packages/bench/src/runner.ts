@@ -1,6 +1,7 @@
 import {
   type BaselineDiffResult,
   type CaseEvalResult,
+  DEFAULT_GATE_POLICY,
   EXIT_ASSERTION_FAILURE,
   EXIT_HARNESS_ERROR,
   EXIT_PASS,
@@ -9,6 +10,7 @@ import {
   GateError,
   type GateExitCode,
   type GatePolicy,
+  GatePolicySchema,
   type GoldenCase,
   type ModelAdapter,
   type ModelInvokeOptions,
@@ -149,6 +151,37 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
       'GATE_SCHEMA_INVALID',
       EXIT_HARNESS_ERROR,
       `trials must be a positive integer, got ${String(trialCount)}`,
+    );
+  }
+
+  if (
+    options.primaryModelId !== undefined &&
+    !options.models.some((model) => model.modelId === options.primaryModelId)
+  ) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Primary model "${options.primaryModelId}" not found in benchmark models`,
+    );
+  }
+
+  if (options.policy !== undefined) {
+    const parsedPolicy = GatePolicySchema.safeParse({
+      ...DEFAULT_GATE_POLICY,
+      ...options.policy,
+    });
+    if (!parsedPolicy.success) {
+      throw new GateError('GATE_SCHEMA_INVALID', EXIT_HARNESS_ERROR, 'Invalid gate policy', {
+        issues: parsedPolicy.error.issues,
+      });
+    }
+  }
+
+  if (goldenSet.cases.some((c) => c.rubric.length > 0) && options.judge === undefined) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      'GoldenSet contains rubric criteria but no judge ModelAdapter was provided',
     );
   }
 

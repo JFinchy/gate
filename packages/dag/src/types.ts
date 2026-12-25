@@ -62,6 +62,7 @@ export interface DagSingleTrialTrace {
   loopBroken: boolean;
   loopBreakReason?: LoopBreakReason | undefined;
   preBreakTokens?: number | undefined;
+  maxTokensLimit?: number | undefined;
   finalOutput: unknown;
   error?: string | undefined;
 }

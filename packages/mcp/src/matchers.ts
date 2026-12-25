@@ -1,6 +1,6 @@
 import type { PiiScanner } from '@gate/core';
-import { z } from 'zod';
-import { getDefaultPiiScanner } from './detectors/pii.js';
+import type { z } from 'zod';
+import { DefaultRegexPiiScanner, getDefaultPiiScanner } from './detectors/pii.js';
 import { scanPromptInjection } from './detectors/prompt-injection.js';
 import { estimateTokens } from './detectors/tokens.js';
 import type { McpHarness, McpToolCallResult } from './types.js';
@@ -10,10 +10,16 @@ export interface MatcherResult {
   message: () => string;
 }
 
+interface MatcherContext {
+  isNot?: boolean | undefined;
+}
+
 export interface JsonSchemaSubset {
   required?: string[] | undefined;
   properties?: Record<string, { type?: string | undefined }> | undefined;
 }
+
+const regexFallbackScanner = new DefaultRegexPiiScanner();
 
 function isMcpHarness(value: unknown): value is McpHarness {
   return (
@@ -46,6 +52,25 @@ function extractScanTarget(received: unknown): unknown {
   return received;
 }
 
+function redactStderrText(raw: string, scanner?: PiiScanner): string {
+  let output = raw;
+  const regexRes = regexFallbackScanner.redact(output);
+  try {
+    output = regexRes.redacted;
+  } finally {
+    regexRes.session.dispose();
+  }
+  if (scanner !== undefined && !(scanner instanceof DefaultRegexPiiScanner)) {
+    const customRes = scanner.redact(output);
+    try {
+      output = customRes.redacted;
+    } finally {
+      customRes.session.dispose();
+    }
+  }
+  return output;
+}
+
 function readStderrSuffix(received: unknown, scanner?: PiiScanner): string {
   if (
     received !== null &&
@@ -55,19 +80,11 @@ function readStderrSuffix(received: unknown, scanner?: PiiScanner): string {
   ) {
     const stderr = (received as McpToolCallResult).stderr.trim();
     if (stderr.length > 0) {
-      if (scanner !== undefined) {
-        try {
-          const { redacted, session } = scanner.redact(stderr);
-          try {
-            return `\nServer stderr:\n${redacted}`;
-          } finally {
-            session.dispose();
-          }
-        } catch {
-          return '\nServer stderr: [omitted: redaction unavailable]';
-        }
+      try {
+        return `\nServer stderr:\n${redactStderrText(stderr, scanner)}`;
+      } catch {
+        return '\nServer stderr: [omitted: redaction unavailable]';
       }
-      return `\nServer stderr:\n${stderr}`;
     }
   }
   return '';
@@ -104,15 +121,28 @@ function unwrapZodType(schema: z.ZodTypeAny): { inner: z.ZodTypeAny; optional: b
   return { inner: current, optional };
 }
 
+function isZodSchemaLike(value: unknown): value is z.ZodTypeAny {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    '_def' in value &&
+    typeof (value as { _def?: { typeName?: unknown } })._def?.typeName === 'string'
+  );
+}
+
 function zodToJsonSubset(schema: z.ZodTypeAny): {
   validObjectSchema: boolean;
   subset: JsonSchemaSubset;
 } {
   const { inner } = unwrapZodType(schema);
-  if (!(inner instanceof z.ZodObject)) {
+  const def = inner._def as {
+    typeName?: string;
+    shape?: Record<string, z.ZodTypeAny> | (() => Record<string, z.ZodTypeAny>);
+  };
+  if (def.typeName !== 'ZodObject') {
     return { validObjectSchema: false, subset: {} };
   }
-  const shape = inner.shape as Record<string, z.ZodTypeAny>;
+  const shape = typeof def.shape === 'function' ? def.shape() : (def.shape ?? {});
   const required: string[] = [];
   const properties: Record<string, { type?: string | undefined }> = {};
 
@@ -136,20 +166,39 @@ function zodToJsonSubset(schema: z.ZodTypeAny): {
 
 function normalizeExpectedSchema(expected: z.ZodTypeAny | JsonSchemaSubset): {
   valid: boolean;
+  reason?: string;
   subset: JsonSchemaSubset;
 } {
-  if (expected instanceof z.ZodType) {
+  if (isZodSchemaLike(expected)) {
     const converted = zodToJsonSubset(expected);
-    return { valid: converted.validObjectSchema, subset: converted.subset };
+    return {
+      valid: converted.validObjectSchema,
+      ...(converted.validObjectSchema ? {} : { reason: 'received a non-object Zod schema' }),
+      subset: converted.subset,
+    };
+  }
+  if (expected === null || typeof expected !== 'object' || Array.isArray(expected)) {
+    return { valid: false, reason: 'expected a ZodObject or JsonSchemaSubset object', subset: {} };
+  }
+  if (expected.required === undefined && expected.properties === undefined) {
+    return {
+      valid: false,
+      reason: 'JsonSchemaSubset must declare at least one of "required" or "properties"',
+      subset: {},
+    };
   }
   return { valid: true, subset: expected };
 }
 
 export const gateMcpMatchers = {
-  async toExposeTool(received: unknown, toolName: string): Promise<MatcherResult> {
+  async toExposeTool(
+    this: MatcherContext | undefined,
+    received: unknown,
+    toolName: string,
+  ): Promise<MatcherResult> {
     if (!isMcpHarness(received)) {
       return {
-        pass: false,
+        pass: Boolean(this?.isNot),
         message: () => 'Expected an McpHarness instance for toExposeTool()',
       };
     }
@@ -166,13 +215,14 @@ export const gateMcpMatchers = {
   },
 
   async toMatchToolSchema(
+    this: MatcherContext | undefined,
     received: unknown,
     toolName: string,
     expectedSchema: z.ZodTypeAny | JsonSchemaSubset,
   ): Promise<MatcherResult> {
     if (!isMcpHarness(received)) {
       return {
-        pass: false,
+        pass: Boolean(this?.isNot),
         message: () => 'Expected an McpHarness instance for toMatchToolSchema()',
       };
     }
@@ -180,7 +230,7 @@ export const gateMcpMatchers = {
     const tool = tools.find((t) => t.name === toolName);
     if (tool === undefined) {
       return {
-        pass: false,
+        pass: Boolean(this?.isNot),
         message: () => `Expected tool "${toolName}" to be exposed before checking its schema`,
       };
     }
@@ -188,9 +238,9 @@ export const gateMcpMatchers = {
     const normalized = normalizeExpectedSchema(expectedSchema);
     if (!normalized.valid) {
       return {
-        pass: false,
+        pass: Boolean(this?.isNot),
         message: () =>
-          `Expected a ZodObject schema or JsonSchemaSubset for tool "${toolName}", received a non-object Zod schema`,
+          `Expected a ZodObject schema or JsonSchemaSubset for tool "${toolName}": ${normalized.reason ?? 'invalid schema'}`,
       };
     }
     const expected = normalized.subset;
@@ -236,10 +286,18 @@ export const gateMcpMatchers = {
   },
 
   toStayUnderTokenBudget(
+    this: MatcherContext | undefined,
     received: unknown,
     maxTokens: number,
     counter?: (text: string) => number,
   ): MatcherResult {
+    if (typeof maxTokens !== 'number' || !Number.isFinite(maxTokens) || maxTokens < 0) {
+      return {
+        pass: Boolean(this?.isNot),
+        message: () =>
+          `Expected maxTokens to be a finite non-negative number, got ${String(maxTokens)}`,
+      };
+    }
     const actualTokens = estimateTokens(received, counter);
     const pass = actualTokens <= maxTokens;
     return {
@@ -247,7 +305,7 @@ export const gateMcpMatchers = {
       message: () =>
         pass
           ? `Expected payload (${actualTokens} tokens) to exceed token budget (${maxTokens})`
-          : `Token budget exceeded: ${actualTokens} tokens > max ${maxTokens}${readStderrSuffix(received)}`,
+          : `Token budget exceeded: ${actualTokens} tokens > max ${maxTokens}${readStderrSuffix(received, regexFallbackScanner)}`,
     };
   },
 
@@ -278,7 +336,7 @@ export const gateMcpMatchers = {
       message: () =>
         pass
           ? 'Expected payload to contain prompt injection, but none was detected'
-          : `Detected ${findings.length} prompt injection tripwire(s): ${summary}${readStderrSuffix(received)}`,
+          : `Detected ${findings.length} prompt injection tripwire(s): ${summary}${readStderrSuffix(received, regexFallbackScanner)}`,
     };
   },
 };

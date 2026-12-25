@@ -17,6 +17,15 @@ export interface CliIo {
   stderr?: ((text: string) => void) | undefined;
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function splitCommandString(cmd: string): string[] {
   const parts: string[] = [];
   let current = '';
@@ -175,11 +184,21 @@ export async function runCli(argv: string[], io: CliIo = {}): Promise<GateExitCo
 
     const reports: FuzzReport[] = [];
     for (const toolName of targetTools) {
-      reports.push(
-        await fuzzTool(harness, toolName, {
-          ...(budgetTokens !== undefined ? { budgetTokens } : {}),
-        }),
-      );
+      try {
+        reports.push(
+          await fuzzTool(harness, toolName, {
+            ...(budgetTokens !== undefined ? { budgetTokens } : {}),
+          }),
+        );
+      } catch (err) {
+        if (reports.some((r) => !r.passed)) {
+          break;
+        }
+        throw err;
+      }
+      if (harness.pid !== undefined && !isPidAlive(harness.pid)) {
+        break;
+      }
     }
 
     const passed = reports.every((r) => r.passed);

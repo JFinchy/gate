@@ -28,6 +28,7 @@ export interface NativeRedactOutput {
 export interface NativePiiBinding {
   piiEngineVersion(): string;
   redactJson(jsonStr: string, rules: SensitiveRule[]): NativeRedactOutput;
+  scanJson(jsonStr: string, rules: SensitiveRule[]): NativeFinding[];
   rehydrateText(text: string, handle: NativeSessionHandle): string;
   disposeSession(handle: NativeSessionHandle): void;
   sessionTokenCount(handle: NativeSessionHandle): number;

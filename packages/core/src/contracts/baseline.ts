@@ -5,8 +5,8 @@ import { FailureClusterSchema } from './golden-set.js';
 export const TrialOutcomeSchema = z.object({
   trialIndex: z.number().int().nonnegative(),
   passed: z.boolean(),
-  latencyMs: z.number().nonnegative(),
-  costUsd: z.number().nonnegative(),
+  latencyMs: z.number().finite().nonnegative(),
+  costUsd: z.number().finite().nonnegative(),
   cluster: FailureClusterSchema.optional(),
   failureReason: z.string().min(1).optional(),
 });
@@ -26,8 +26,8 @@ export const SliceMetricSchema = z.object({
   tag: z.string().min(1),
   totalCases: z.number().int().nonnegative(),
   passedCases: z.number().int().nonnegative(),
-  passAtK: z.number().min(0).max(1),
-  passCaretK: z.number().min(0).max(1),
+  passAtK: z.number().finite().min(0).max(1),
+  passCaretK: z.number().finite().min(0).max(1),
 });
 
 export type SliceMetric = z.infer<typeof SliceMetricSchema>;
@@ -50,12 +50,12 @@ export const EvalSummarySchema = z.object({
   timestamp: z.string().datetime(),
   k: z.number().int().positive(),
   totalCases: z.number().int().nonnegative(),
-  passAtK: z.number().min(0).max(1),
-  passCaretK: z.number().min(0).max(1),
+  passAtK: z.number().finite().min(0).max(1),
+  passCaretK: z.number().finite().min(0).max(1),
   criticalTotal: z.number().int().nonnegative(),
   criticalPassed: z.number().int().nonnegative(),
-  p95LatencyMs: z.number().nonnegative(),
-  costPer1kRunsUsd: z.number().nonnegative(),
+  p95LatencyMs: z.number().finite().nonnegative(),
+  costPer1kRunsUsd: z.number().finite().nonnegative(),
   slices: z.record(z.string(), SliceMetricSchema),
   clusters: z.record(z.string(), z.number().int().nonnegative()),
   cases: z.record(z.string(), CaseSummarySchema),
@@ -64,18 +64,18 @@ export const EvalSummarySchema = z.object({
 export type EvalSummary = z.infer<typeof EvalSummarySchema>;
 
 export const SliceThresholdSchema = z.object({
-  minPassCaretK: z.number().min(0).max(1).optional(),
-  maxPassCaretKDrop: z.number().min(0).max(1).optional(),
+  minPassCaretK: z.number().finite().min(0).max(1).optional(),
+  maxPassCaretKDrop: z.number().finite().min(0).max(1).optional(),
 });
 
 export type SliceThreshold = z.infer<typeof SliceThresholdSchema>;
 
 export const GatePolicySchema = z.object({
   maxCriticalRegressions: z.number().int().nonnegative().default(0),
-  maxPassCaretKDrop: z.number().min(0).max(1).default(0.02),
-  maxPassAtKDrop: z.number().min(0).max(1).optional(),
-  maxLatencyIncreasePct: z.number().nonnegative().default(0.15),
-  maxCostIncreasePct: z.number().nonnegative().default(0.15),
+  maxPassCaretKDrop: z.number().finite().min(0).max(1).default(0.02),
+  maxPassAtKDrop: z.number().finite().min(0).max(1).optional(),
+  maxLatencyIncreasePct: z.number().finite().nonnegative().default(0.15),
+  maxCostIncreasePct: z.number().finite().nonnegative().default(0.15),
   sliceThresholds: z.record(z.string(), SliceThresholdSchema).default({}),
 });
 

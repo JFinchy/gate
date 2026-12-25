@@ -20,6 +20,12 @@ describe('@gate/bench blind binary-rubric judge', () => {
     expect(cleaned).not.toMatch(/anthropic/i);
     expect(cleaned).not.toMatch(/openrouter/i);
     expect(cleaned).toContain('[REDACTED_MODEL]');
+
+    const domainText = 'Check order metadata, metaphor, octopus, and mocking helpers.';
+    expect(stripModelIdentity(domainText, ['mock'])).toBe(domainText);
+    expect(stripModelIdentity('Using meta/llama-3 on mock provider', ['mock'])).not.toContain(
+      'llama-3',
+    );
   });
 
   it('evaluates binary rubrics strictly and fails closed on non-JSON output', async () => {

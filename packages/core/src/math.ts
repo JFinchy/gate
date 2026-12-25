@@ -88,7 +88,7 @@ export function computePercentile(values: readonly number[], p: number): number 
     }
   }
   const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p * sorted.length) / 100) - 1));
   return sorted[idx] ?? 0;
 }
 
@@ -161,6 +161,20 @@ export function summarizeEvalRun(input: SummarizeEvalRunInput): EvalSummary {
     }
 
     for (const trial of result.trials) {
+      if (!Number.isFinite(trial.latencyMs) || trial.latencyMs < 0) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Invalid latencyMs for case "${result.caseId}" trial ${trial.trialIndex}: ${String(trial.latencyMs)}`,
+        );
+      }
+      if (!Number.isFinite(trial.costUsd) || trial.costUsd < 0) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Invalid costUsd for case "${result.caseId}" trial ${trial.trialIndex}: ${String(trial.costUsd)}`,
+        );
+      }
       totalCostUsd += trial.costUsd;
       totalTrials += 1;
       allLatencies.push(trial.latencyMs);

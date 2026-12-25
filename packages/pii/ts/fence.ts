@@ -13,6 +13,7 @@ import {
   disposeSession,
   redactJson,
   rehydrateText,
+  scanJson,
 } from './native-ops.js';
 import { extractSensitiveRules } from './zod-walker.js';
 
@@ -60,7 +61,19 @@ function toFailClosedError(err: unknown, fallbackMessage: string): GateError {
   );
 }
 
-function isTextBlockArray(value: unknown): value is Array<{ type?: unknown; text: string }> {
+const MCP_ENVELOPE_KEYS = new Set([
+  'content',
+  'structuredContent',
+  'toolName',
+  'isError',
+  'raw',
+  'latencyMs',
+  'payloadBytes',
+  'stderr',
+  'traceEvents',
+]);
+
+function isMcpContentArray(value: unknown): value is Array<{ type: string; text?: unknown }> {
   return (
     Array.isArray(value) &&
     value.length > 0 &&
@@ -68,10 +81,25 @@ function isTextBlockArray(value: unknown): value is Array<{ type?: unknown; text
       (item) =>
         item !== null &&
         typeof item === 'object' &&
-        'text' in item &&
-        typeof (item as { text: unknown }).text === 'string',
+        'type' in item &&
+        typeof (item as { type: unknown }).type === 'string',
     )
   );
+}
+
+function isMcpEnvelope(value: unknown): value is {
+  content?: unknown;
+  structuredContent?: unknown;
+} {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length === 0 || !keys.every((k) => MCP_ENVELOPE_KEYS.has(k))) {
+    return false;
+  }
+  return isMcpContentArray(obj.content) || obj.structuredContent !== undefined;
 }
 
 export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
@@ -112,75 +140,85 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
   };
 
+  const scanValue = (payload: unknown): PiiFinding[] => {
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(payload);
+    } catch (err) {
+      throw toFailClosedError(err, 'Failed to serialize payload for PII scanning');
+    }
+    if (serialized === undefined) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_ASSERTION_FAILURE,
+        'Cannot scan undefined or non-JSON payload',
+      );
+    }
+    try {
+      return scanJson(serialized, rules);
+    } catch (err) {
+      throw toFailClosedError(err, 'Native PII scan failed');
+    }
+  };
+
   const scanTextBlocks = (
-    blocks: Array<{ type?: unknown; text: string }>,
+    blocks: Array<{ type: string; text?: unknown }>,
     prefix: string,
     findings: PiiFinding[],
   ): void => {
     for (let i = 0; i < blocks.length; i += 1) {
       const block = blocks[i];
-      if (block === undefined) {
+      if (block === undefined || typeof block.text !== 'string') {
         continue;
       }
       const trimmed = block.text.trim();
       if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
         continue;
       }
+      let parsedBlock: unknown;
       try {
-        const parsedBlock = JSON.parse(trimmed) as unknown;
-        const res = redactImpl(parsedBlock);
-        try {
-          for (const f of res.findings) {
-            findings.push({
-              entityType: f.entityType,
-              path: `${prefix}[${i}].${f.path.replace(/^\$\.?/, '')}`,
-              redactedToken: f.redactedToken,
-            });
-          }
-        } finally {
-          res.session.dispose();
-        }
-      } catch (err) {
-        if (err instanceof GateError) {
-          throw err;
-        }
+        parsedBlock = JSON.parse(trimmed) as unknown;
+      } catch {
         // Non-JSON text block; nothing to parse against JSON schema paths.
+        continue;
+      }
+      const blockFindings = scanValue(parsedBlock);
+      for (const f of blockFindings) {
+        findings.push({
+          entityType: f.entityType,
+          path: `${prefix}[${i}].${f.path.replace(/^\$\.?/, '')}`,
+          redactedToken: f.redactedToken,
+        });
       }
     }
   };
 
   const scanImpl = (payload: unknown): PiiFinding[] => {
     const findings: PiiFinding[] = [];
-    const direct = redactImpl(payload);
-    try {
-      findings.push(...direct.findings);
-    } finally {
-      direct.session.dispose();
+
+    if (isMcpContentArray(payload)) {
+      scanTextBlocks(payload, 'content', findings);
+      return findings;
     }
 
-    if (isTextBlockArray(payload)) {
-      scanTextBlocks(payload, 'content', findings);
-    } else if (payload !== null && typeof payload === 'object') {
-      const obj = payload as { content?: unknown; structuredContent?: unknown };
-      if (isTextBlockArray(obj.content)) {
-        scanTextBlocks(obj.content, 'content', findings);
+    if (isMcpEnvelope(payload)) {
+      if (isMcpContentArray(payload.content)) {
+        scanTextBlocks(payload.content, 'content', findings);
       }
-      if (obj.structuredContent !== undefined) {
-        const structured = redactImpl(obj.structuredContent);
-        try {
-          for (const f of structured.findings) {
-            findings.push({
-              entityType: f.entityType,
-              path: `structuredContent.${f.path.replace(/^\$\.?/, '')}`,
-              redactedToken: f.redactedToken,
-            });
-          }
-        } finally {
-          structured.session.dispose();
+      if (payload.structuredContent !== undefined) {
+        const structuredFindings = scanValue(payload.structuredContent);
+        for (const f of structuredFindings) {
+          findings.push({
+            entityType: f.entityType,
+            path: `structuredContent.${f.path.replace(/^\$\.?/, '')}`,
+            redactedToken: f.redactedToken,
+          });
         }
       }
+      return findings;
     }
 
+    findings.push(...scanValue(payload));
     return findings;
   };
 

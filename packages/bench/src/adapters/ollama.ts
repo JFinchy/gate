@@ -18,29 +18,29 @@ export interface OllamaAdapterOptions {
 const OllamaResponseSchema = z.object({
   message: z
     .object({
-      content: z.string().optional(),
+      content: z.string().nullish(),
       tool_calls: z
         .array(
           z.object({
             function: z.object({
               name: z.string(),
-              arguments: z.union([z.record(z.unknown()), z.string()]).optional(),
+              arguments: z.union([z.record(z.unknown()), z.string()]).nullish(),
             }),
           }),
         )
-        .optional(),
+        .nullish(),
     })
-    .optional(),
-  response: z.string().optional(),
-  prompt_eval_count: z.number().optional(),
-  eval_count: z.number().optional(),
-  total_duration: z.number().optional(),
+    .nullish(),
+  response: z.string().nullish(),
+  prompt_eval_count: z.number().nullish(),
+  eval_count: z.number().nullish(),
+  total_duration: z.number().nullish(),
 });
 
 function parseOllamaToolArgs(
-  raw: Record<string, unknown> | string | undefined,
+  raw: Record<string, unknown> | string | null | undefined,
 ): Record<string, unknown> {
-  if (raw === undefined) {
+  if (raw === undefined || raw === null) {
     return {};
   }
   if (typeof raw !== 'string') {
@@ -166,8 +166,8 @@ export class OllamaAdapter implements ModelAdapter {
     const inputTokens = parsed.data.prompt_eval_count ?? 0;
     const outputTokens = parsed.data.eval_count ?? 0;
     const latencyMs =
-      parsed.data.total_duration !== undefined
-        ? Math.round(parsed.data.total_duration / 1_000_000)
+      parsed.data.total_duration !== undefined && parsed.data.total_duration !== null
+        ? Math.max(0, Math.round(parsed.data.total_duration / 1_000_000))
         : Math.max(0, Math.round(performance.now() - startMs));
 
     const pricingKey = this.modelId.startsWith('ollama/') ? this.modelId : `ollama/${this.modelId}`;

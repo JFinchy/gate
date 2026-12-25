@@ -1,6 +1,6 @@
 import { EXIT_HARNESS_ERROR, GateError, type PiiFinding, type PiiScanner } from '@gate/core';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { getDefaultPiiScanner } from './detectors/pii.js';
+import { DefaultRegexPiiScanner, getDefaultPiiScanner } from './detectors/pii.js';
 import { type PromptInjectionFinding, scanPromptInjection } from './detectors/prompt-injection.js';
 import { detectStackTrace } from './detectors/stack-trace.js';
 import { estimateTokens } from './detectors/tokens.js';
@@ -166,6 +166,31 @@ function sanitizeInputForReport(args: Record<string, unknown>): Record<string, u
   return sanitizeValueForReport(args) as Record<string, unknown>;
 }
 
+const regexFallbackScanner = new DefaultRegexPiiScanner();
+
+function redactForReport(text: string, scanner: PiiScanner): string {
+  let output = text;
+  try {
+    const regexRes = regexFallbackScanner.redact(output);
+    try {
+      output = regexRes.redacted;
+    } finally {
+      regexRes.session.dispose();
+    }
+    if (!(scanner instanceof DefaultRegexPiiScanner)) {
+      const customRes = scanner.redact(output);
+      try {
+        output = customRes.redacted;
+      } finally {
+        customRes.session.dispose();
+      }
+    }
+    return output;
+  } catch {
+    return '[omitted: redaction unavailable]';
+  }
+}
+
 function diffStderr(prevStderr: string, nextStderr: string): string {
   if (nextStderr.startsWith(prevStderr)) {
     return nextStderr.slice(prevStderr.length);
@@ -225,18 +250,45 @@ export async function fuzzTool(
     maxTokens: number;
   }> = [];
 
+  let casesRun = 0;
+
   for (const { caseKind, args } of payloads) {
-    const prevStderr = harness.getStderr();
+    casesRun += 1;
+    const stderrCursor = harness.getStderrCursor?.();
+    const prevStderr = stderrCursor === undefined ? harness.getStderr() : '';
     const safeArgs = sanitizeInputForReport(args);
     let result: McpToolCallResult;
     try {
       result = await harness.callTool(toolName, args);
     } catch (err) {
-      const stderrDelta = diffStderr(prevStderr, harness.getStderr());
+      const stderrDelta =
+        stderrCursor !== undefined && harness.getStderrSince !== undefined
+          ? harness.getStderrSince(stderrCursor)
+          : diffStderr(prevStderr, harness.getStderr());
       const errMessage = err instanceof Error ? err.message : String(err);
       const errData =
         err instanceof McpError && err.data !== undefined ? (JSON.stringify(err.data) ?? '') : '';
       const serverErrText = `${errMessage}\n${errData}\n${stderrDelta}`.trim();
+
+      const errPayloadToScan = {
+        message: errMessage,
+        ...(err instanceof McpError && err.data !== undefined ? { data: err.data } : {}),
+        ...(stderrDelta.length > 0 ? { stderr: stderrDelta } : {}),
+      };
+
+      if (checkPii) {
+        const foundPii = scanner.scan(errPayloadToScan);
+        if (foundPii.length > 0) {
+          piiFindings.push({ caseKind, findings: foundPii });
+        }
+      }
+
+      if (checkInjection) {
+        const foundInj = scanPromptInjection(errPayloadToScan);
+        if (foundInj.length > 0) {
+          injectionFindings.push({ caseKind, findings: foundInj });
+        }
+      }
 
       const leakedInErr = detectStackTrace(serverErrText);
       if (leakedInErr !== undefined) {
@@ -244,7 +296,7 @@ export async function fuzzTool(
           caseKind,
           input: safeArgs,
           reason: 'Stack trace leaked in MCP error response',
-          snippet: leakedInErr,
+          snippet: redactForReport(leakedInErr, scanner),
         });
       }
 
@@ -257,8 +309,8 @@ export async function fuzzTool(
         crashes.push({
           caseKind,
           input: safeArgs,
-          reason: errMessage,
-          snippet: serverErrText.slice(0, 200),
+          reason: redactForReport(errMessage, scanner),
+          snippet: redactForReport(serverErrText.slice(0, 200), scanner),
         });
       }
 
@@ -268,7 +320,10 @@ export async function fuzzTool(
       continue;
     }
 
-    const stderrDelta = diffStderr(prevStderr, result.stderr);
+    const stderrDelta =
+      stderrCursor !== undefined && harness.getStderrSince !== undefined
+        ? harness.getStderrSince(stderrCursor)
+        : diffStderr(prevStderr, result.stderr);
     const combinedText = extractResponseText(result, stderrDelta);
     const traceSnippet = detectStackTrace(combinedText);
     if (traceSnippet !== undefined) {
@@ -276,7 +331,7 @@ export async function fuzzTool(
         caseKind,
         input: safeArgs,
         reason: 'Stack trace leaked in tool output or stderr',
-        snippet: traceSnippet,
+        snippet: redactForReport(traceSnippet, scanner),
       });
     }
 
@@ -322,7 +377,7 @@ export async function fuzzTool(
 
   return {
     toolName,
-    casesRun: payloads.length,
+    casesRun,
     passed,
     crashes,
     stackTraceLeaks,

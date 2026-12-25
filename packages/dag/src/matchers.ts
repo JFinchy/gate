@@ -58,19 +58,21 @@ export const gateDagMatchers = {
     }
 
     const trials = getTrials(received);
-    const failedTrial = trials.find(
-      (trial) =>
-        trial.visitedPath.length !== expectedPath.length ||
-        trial.visitedPath.some((nodeId, idx) => nodeId !== expectedPath[idx]),
-    );
-    const pass = failedTrial === undefined;
+    const matchesPath = (trial: DagSingleTrialTrace): boolean =>
+      trial.visitedPath.length === expectedPath.length &&
+      trial.visitedPath.every((nodeId, idx) => nodeId === expectedPath[idx]);
+
+    const pass = this?.isNot ? trials.some(matchesPath) : trials.every(matchesPath);
+    const reportTrial = this?.isNot
+      ? (trials.find(matchesPath) ?? trials[0])
+      : (trials.find((trial) => !matchesPath(trial)) ?? trials[0]);
 
     return {
       pass,
       message: () =>
-        pass
-          ? `Expected DAG path not to equal [${expectedPath.join(' -> ')}]`
-          : `Expected DAG path [${(failedTrial?.visitedPath ?? received.visitedPath).join(' -> ')}] (trial ${String(failedTrial?.trialIndex ?? 0)}) to equal [${expectedPath.join(' -> ')}]`,
+        this?.isNot
+          ? `Expected DAG path not to equal [${expectedPath.join(' -> ')}] in any trial, but trial ${String(reportTrial?.trialIndex ?? 0)} matched`
+          : `Expected DAG path [${(reportTrial?.visitedPath ?? received.visitedPath).join(' -> ')}] (trial ${String(reportTrial?.trialIndex ?? 0)}) to equal [${expectedPath.join(' -> ')}]`,
     };
   },
 
@@ -112,10 +114,40 @@ export const gateDagMatchers = {
       };
     }
 
-    if (limits.maxHops === undefined && limits.maxTokens === undefined) {
+    if (
+      limits === null ||
+      typeof limits !== 'object' ||
+      (limits.maxHops === undefined && limits.maxTokens === undefined)
+    ) {
       return {
         pass: Boolean(this?.isNot),
         message: () => 'Expected LoopBreakerLimits with at least one of maxHops or maxTokens',
+      };
+    }
+
+    if (
+      limits.maxHops !== undefined &&
+      (typeof limits.maxHops !== 'number' ||
+        !Number.isFinite(limits.maxHops) ||
+        limits.maxHops <= 0)
+    ) {
+      return {
+        pass: Boolean(this?.isNot),
+        message: () =>
+          `Expected maxHops to be a positive finite number, got ${String(limits.maxHops)}`,
+      };
+    }
+
+    if (
+      limits.maxTokens !== undefined &&
+      (typeof limits.maxTokens !== 'number' ||
+        !Number.isFinite(limits.maxTokens) ||
+        limits.maxTokens <= 0)
+    ) {
+      return {
+        pass: Boolean(this?.isNot),
+        message: () =>
+          `Expected maxTokens to be a positive finite number, got ${String(limits.maxTokens)}`,
       };
     }
 
@@ -129,19 +161,23 @@ export const gateDagMatchers = {
         trial.totalTokens <= maxTokens ||
         (trial.loopBroken &&
           trial.loopBreakReason === 'max_tokens' &&
-          (trial.preBreakTokens ?? 0) <= maxTokens);
+          trial.preBreakTokens !== undefined &&
+          trial.maxTokensLimit !== undefined &&
+          trial.maxTokensLimit <= maxTokens &&
+          trial.preBreakTokens <= maxTokens);
       return hopsWithin && tokensWithin;
     };
 
-    const offendingTrial = trials.find((trial) => !trialWithinBounds(trial));
-    const pass = offendingTrial === undefined;
-    const reportTrial = offendingTrial ?? trials[0];
+    const pass = this?.isNot ? trials.some(trialWithinBounds) : trials.every(trialWithinBounds);
+    const reportTrial = this?.isNot
+      ? (trials.find(trialWithinBounds) ?? trials[0])
+      : (trials.find((trial) => !trialWithinBounds(trial)) ?? trials[0]);
 
     return {
       pass,
       message: () =>
-        pass
-          ? `Expected DAG execution to exceed bounds (maxHops=${String(maxHops)}, maxTokens=${String(maxTokens)}), but got hops=${String(reportTrial?.hopCount ?? received.hopCount)}, tokens=${String(reportTrial?.totalTokens ?? received.totalTokens)}`
+        this?.isNot
+          ? `Expected all DAG trials to exceed bounds (maxHops=${String(maxHops)}, maxTokens=${String(maxTokens)}), but trial ${String(reportTrial?.trialIndex ?? 0)} had hops=${String(reportTrial?.hopCount ?? received.hopCount)}, tokens=${String(reportTrial?.totalTokens ?? received.totalTokens)}`
           : `Expected DAG execution within bounds (maxHops=${String(maxHops)}, maxTokens=${String(maxTokens)}), but trial ${String(reportTrial?.trialIndex ?? 0)} had hops=${String(reportTrial?.hopCount ?? received.hopCount)}, tokens=${String(reportTrial?.totalTokens ?? received.totalTokens)}`,
     };
   },

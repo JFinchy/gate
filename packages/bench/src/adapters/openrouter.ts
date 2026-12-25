@@ -21,31 +21,31 @@ const OpenRouterResponseSchema = z.object({
     .array(
       z.object({
         message: z.object({
-          content: z.string().nullable().optional(),
+          content: z.string().nullish(),
           tool_calls: z
             .array(
               z.object({
                 function: z.object({
                   name: z.string(),
-                  arguments: z.string().optional(),
+                  arguments: z.string().nullish(),
                 }),
               }),
             )
-            .optional(),
+            .nullish(),
         }),
       }),
     )
     .min(1),
   usage: z
     .object({
-      prompt_tokens: z.number().optional(),
-      completion_tokens: z.number().optional(),
+      prompt_tokens: z.number().nullish(),
+      completion_tokens: z.number().nullish(),
     })
-    .optional(),
+    .nullish(),
 });
 
-function parseToolArgs(raw: string | undefined): Record<string, unknown> {
-  if (raw === undefined || raw.trim().length === 0) {
+function parseToolArgs(raw: string | null | undefined): Record<string, unknown> {
+  if (raw === undefined || raw === null || raw.trim().length === 0) {
     return {};
   }
   try {

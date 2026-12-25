@@ -126,4 +126,86 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
     ]);
     expect(() => extractSensitiveRules(ConflictingUnion)).toThrowError(GateError);
   });
+
+  it('extracts rules across ZodBranded, ZodPipeline.in, ZodTuple.rest, catchall, and rejects root primitives', () => {
+    const BrandedSchema = z
+      .object({
+        email: z.string().describe('@sensitive:EMAIL').brand('Email'),
+      })
+      .brand('Customer');
+    expect(extractSensitiveRules(BrandedSchema)).toEqual([
+      { path: ['email'], entityType: 'EMAIL' },
+    ]);
+
+    const PipelineSchema = z.object({
+      email: z.string().describe('@sensitive:EMAIL').pipe(z.string().email()),
+    });
+    expect(extractSensitiveRules(PipelineSchema)).toEqual([
+      { path: ['email'], entityType: 'EMAIL' },
+    ]);
+
+    const TupleRestSchema = z.object({
+      coords: z.tuple([z.string()]).rest(z.string().describe('@sensitive:SECRET')),
+    });
+    expect(extractSensitiveRules(TupleRestSchema)).toEqual([
+      { path: ['coords', '*'], entityType: 'SECRET' },
+    ]);
+
+    const CatchallSchema = z
+      .object({
+        id: z.string(),
+      })
+      .catchall(z.string().describe('@sensitive:NOTE'));
+    expect(extractSensitiveRules(CatchallSchema)).toEqual([{ path: ['*'], entityType: 'NOTE' }]);
+
+    expect(() => extractSensitiveRules(z.string().describe('@sensitive:SSN'))).toThrowError(
+      GateError,
+    );
+  });
+
+  it('scans mixed MCP content arrays and top-level sensitive content fields without fail-open or crash', () => {
+    const fence = createZodPiiFence(CustomerSchema);
+    const mixedResult = {
+      toolName: 'get_customer',
+      isError: false,
+      content: [
+        { type: 'image', data: 'abc', mimeType: 'image/png' },
+        {
+          type: 'text',
+          text: JSON.stringify({
+            id: 'cust_1',
+            fullName: 'Jane Doe',
+            email: 'jane@example.com',
+          }),
+        },
+      ],
+    };
+    expect(fence.scan(mixedResult).length).toBe(2);
+
+    const ContentFieldSchema = z.object({
+      content: z.string().describe('@sensitive:NOTE'),
+    });
+    const contentFence = createZodPiiFence(ContentFieldSchema);
+    const mcpEnvelope = {
+      content: [{ type: 'text', text: JSON.stringify({ content: 'top secret' }) }],
+    };
+    expect(contentFence.scan(mcpEnvelope)).toHaveLength(1);
+    expect(contentFence.scan(mcpEnvelope)[0]?.path).toBe('content[0].content');
+  });
+
+  it('prevents spoofed token cross-field leak during redact + rehydrate', () => {
+    const fence = createZodPiiFence(CustomerSchema);
+    const { redacted, session } = fence.redact({
+      id: 'cust_spoof',
+      fullName: '[EMAIL_1]',
+      email: 'victim@example.com',
+    });
+    try {
+      expect(redacted.fullName).toBe('[PERSON_1]');
+      expect(redacted.email).toBe('[EMAIL_1]');
+      expect(fence.rehydrate(`Name=${redacted.fullName}`, session)).toBe('Name=[EMAIL_1]');
+    } finally {
+      session.dispose();
+    }
+  });
 });

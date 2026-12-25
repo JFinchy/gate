@@ -1,3 +1,5 @@
+import { EXIT_HARNESS_ERROR, GateError } from '@gate/core';
+
 export interface ModelPrice {
   inputPer1kUsd: number;
   outputPer1kUsd: number;
@@ -20,11 +22,25 @@ const DEFAULT_FALLBACK_PRICE: ModelPrice = { inputPer1kUsd: 0.001, outputPer1kUs
 
 export function resolveModelPrice(modelId: string, override?: ModelPrice): ModelPrice {
   if (override !== undefined) {
+    if (
+      !Number.isFinite(override.inputPer1kUsd) ||
+      override.inputPer1kUsd < 0 ||
+      !Number.isFinite(override.outputPer1kUsd) ||
+      override.outputPer1kUsd < 0
+    ) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Invalid price override for model "${modelId}": prices must be finite non-negative numbers`,
+      );
+    }
     return override;
   }
-  const exact = MODEL_PRICING_TABLE[modelId];
-  if (exact !== undefined) {
-    return exact;
+  if (Object.hasOwn(MODEL_PRICING_TABLE, modelId)) {
+    const exact = MODEL_PRICING_TABLE[modelId];
+    if (exact !== undefined) {
+      return exact;
+    }
   }
   if (modelId.startsWith('ollama/') || modelId.startsWith('mock/')) {
     return ZERO_PRICE;
@@ -38,6 +54,13 @@ export function estimateCostUsd(
   outputTokens: number,
   override?: ModelPrice,
 ): number {
+  if (!Number.isFinite(inputTokens) || !Number.isFinite(outputTokens)) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Token counts must be finite numbers for model "${modelId}"`,
+    );
+  }
   const price = resolveModelPrice(modelId, override);
   const raw =
     (Math.max(0, inputTokens) / 1000) * price.inputPer1kUsd +

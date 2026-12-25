@@ -106,7 +106,13 @@ export function stripModelIdentity(text: string, forbiddenTokens?: readonly stri
     return text;
   }
 
-  const pattern = new RegExp(`(${combined.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = combined.map((token) => {
+    const escaped = escapeRegExp(token);
+    const prefix = /^[a-z0-9]/i.test(token) ? '(?<![a-z0-9])' : '';
+    const suffix = /[a-z0-9]$/i.test(token) ? '(?![a-z0-9])' : '';
+    return `${prefix}${escaped}${suffix}`;
+  });
+  const pattern = new RegExp(`(?:${parts.join('|')})`, 'gi');
   return text.replace(pattern, '[REDACTED_MODEL]');
 }
 

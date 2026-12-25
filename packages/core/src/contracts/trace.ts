@@ -36,10 +36,10 @@ export type TraceEvent =
     });
 
 const BaseTraceEventFields = {
-  timestampMs: z.number().nonnegative(),
+  timestampMs: z.number().finite().nonnegative(),
   runId: z.string().min(1),
   nodeId: z.string().min(1),
-  durationMs: z.number().nonnegative().optional(),
+  durationMs: z.number().finite().nonnegative().optional(),
 };
 
 export const TraceEventSchema = z.discriminatedUnion('type', [

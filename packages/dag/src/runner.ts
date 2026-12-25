@@ -19,29 +19,81 @@ import type {
 const DEFAULT_MAX_HOPS = 20;
 const DEFAULT_MAX_TOKENS = 100_000;
 
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeValue);
+function canonicalizeValue(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (typeof value === 'bigint') {
+    return value.toString();
   }
-  if (value !== null && typeof value === 'object') {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return {
+      __type: 'Date',
+      value: Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString(),
+    };
+  }
+  if (value instanceof RegExp) {
+    return { __type: 'RegExp', value: value.toString() };
+  }
+  if (ancestors.has(value)) {
+    return '[Circular]';
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => canonicalizeValue(item, ancestors));
+    }
+    if (value instanceof Map) {
+      return {
+        __type: 'Map',
+        entries: Array.from(value.entries()).map(([k, v]) => [
+          canonicalizeValue(k, ancestors),
+          canonicalizeValue(v, ancestors),
+        ]),
+      };
+    }
+    if (value instanceof Set) {
+      return {
+        __type: 'Set',
+        values: Array.from(value.values()).map((v) => canonicalizeValue(v, ancestors)),
+      };
+    }
     const record = value as Record<string, unknown>;
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(record).sort()) {
-      sorted[key] = canonicalizeValue(record[key]);
+      sorted[key] = canonicalizeValue(record[key], ancestors);
     }
     return sorted;
+  } finally {
+    ancestors.delete(value);
   }
-  return value;
+}
+
+function safeJsonStringify(value: unknown): string {
+  try {
+    return JSON.stringify(canonicalizeValue(value)) ?? '';
+  } catch {
+    return '[Unserializable]';
+  }
 }
 
 function hashArgs(args: Record<string, unknown>): string {
-  const canonical = JSON.stringify(canonicalizeValue(args)) ?? '{}';
-  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+  return createHash('sha256').update(safeJsonStringify(args)).digest('hex').slice(0, 16);
 }
 
 function measureBytes(value: unknown): number {
-  const encoded = JSON.stringify(value) ?? '';
-  return Buffer.byteLength(encoded, 'utf8');
+  return Buffer.byteLength(safeJsonStringify(value), 'utf8');
+}
+
+function cloneTrialInput(input: unknown): unknown {
+  if (input === null || typeof input !== 'object') {
+    return input;
+  }
+  try {
+    return structuredClone(input);
+  } catch {
+    return input;
+  }
 }
 
 function cloneFaults(faults: readonly FaultRule[] | undefined): FaultRule[] {
@@ -84,10 +136,10 @@ async function runSingleTrial(
   let passed = true;
 
   let piiSession: PiiSession | undefined;
-  let currentInput = options.input;
+  let currentInput = cloneTrialInput(options.input);
 
   if (options.piiScanner !== undefined) {
-    const redacted = options.piiScanner.redact(options.input);
+    const redacted = options.piiScanner.redact(currentInput);
     piiSession = redacted.session;
     currentInput = redacted.redacted;
     if (redacted.findings.length > 0) {
@@ -105,7 +157,9 @@ async function runSingleTrial(
 
   try {
     while (currentNodeId !== null && currentNodeId !== undefined) {
-      const node = graph.nodes[currentNodeId];
+      const node = Object.hasOwn(graph.nodes, currentNodeId)
+        ? graph.nodes[currentNodeId]
+        : undefined;
       if (node === undefined) {
         throw new GateError(
           'GATE_SCHEMA_INVALID',
@@ -167,7 +221,12 @@ async function runSingleTrial(
           throw err;
         }
 
-        const toolImpl = options.toolMocks?.[toolName] ?? graph.tools?.[toolName];
+        const toolImpl =
+          options.toolMocks !== undefined && Object.hasOwn(options.toolMocks, toolName)
+            ? options.toolMocks[toolName]
+            : graph.tools !== undefined && Object.hasOwn(graph.tools, toolName)
+              ? graph.tools[toolName]
+              : undefined;
         if (toolImpl === undefined) {
           const message = `Tool "${toolName}" is not registered on graph "${graph.name}"`;
           events.push({
@@ -184,19 +243,9 @@ async function runSingleTrial(
 
         visitedTools.push(toolName);
         const start = performance.now();
+        let result: unknown;
         try {
-          const result = await toolImpl(args);
-          events.push({
-            type: 'tool_call',
-            timestampMs: Date.now(),
-            runId,
-            nodeId: activeNodeId,
-            durationMs: Math.max(0, Math.round(performance.now() - start)),
-            toolName,
-            argsHash: hashArgs(args),
-            payloadBytes: measureBytes(args) + measureBytes(result),
-          });
-          return result;
+          result = await toolImpl(args);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           events.push({
@@ -210,6 +259,17 @@ async function runSingleTrial(
           });
           throw err;
         }
+        events.push({
+          type: 'tool_call',
+          timestampMs: Date.now(),
+          runId,
+          nodeId: activeNodeId,
+          durationMs: Math.max(0, Math.round(performance.now() - start)),
+          toolName,
+          argsHash: hashArgs(args),
+          payloadBytes: measureBytes(args) + measureBytes(result),
+        });
+        return result;
       };
 
       let nodeResult: DagNodeResult;
@@ -237,6 +297,29 @@ async function runSingleTrial(
           outputBytes: 0,
         });
         break;
+      }
+
+      if (
+        nodeResult.tokensIn !== undefined &&
+        (!Number.isInteger(nodeResult.tokensIn) || nodeResult.tokensIn < 0)
+      ) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Node "${node.id}" returned invalid tokensIn: ${String(nodeResult.tokensIn)}`,
+          { graphName: graph.name, nodeId: node.id, tokensIn: nodeResult.tokensIn },
+        );
+      }
+      if (
+        nodeResult.tokensOut !== undefined &&
+        (!Number.isInteger(nodeResult.tokensOut) || nodeResult.tokensOut < 0)
+      ) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Node "${node.id}" returned invalid tokensOut: ${String(nodeResult.tokensOut)}`,
+          { graphName: graph.name, nodeId: node.id, tokensOut: nodeResult.tokensOut },
+        );
       }
 
       const stepTokens = (nodeResult.tokensIn ?? 0) + (nodeResult.tokensOut ?? 0);
@@ -289,13 +372,14 @@ async function runSingleTrial(
     loopBroken,
     ...(loopBreakReason !== undefined ? { loopBreakReason } : {}),
     ...(preBreakTokens !== undefined ? { preBreakTokens } : {}),
+    maxTokensLimit: maxTokens,
     finalOutput,
     ...(trialError !== undefined ? { error: trialError } : {}),
   };
 }
 
 export async function runDag(graph: DagGraph, options: DagRunOptions): Promise<DagTrace> {
-  if (graph.nodes[graph.entryNode] === undefined) {
+  if (!Object.hasOwn(graph.nodes, graph.entryNode) || graph.nodes[graph.entryNode] === undefined) {
     throw new GateError(
       'GATE_SCHEMA_INVALID',
       EXIT_HARNESS_ERROR,

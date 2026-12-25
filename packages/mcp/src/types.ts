@@ -61,6 +61,8 @@ export interface McpHarness {
   callTool(name: string, args?: Record<string, unknown>): Promise<McpToolCallResult>;
   getFrames(): readonly McpFrameRecord[];
   getStderr(): string;
+  getStderrCursor?(): number;
+  getStderrSince?(cursor: number): string;
   getTraceEvents(): readonly TraceEvent[];
   close(): Promise<void>;
 }

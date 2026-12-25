@@ -42,9 +42,12 @@ impl SessionInner {
         if self.disposed {
             return Err("GATE_PII_FAIL_CLOSED: PII session is already disposed".to_string());
         }
-        let key = (entity_type.to_string(), raw_value.to_string());
+        let mut key = (entity_type.to_string(), raw_value.to_string());
         if let Some(existing) = self.value_to_token.get(&key) {
-            return Ok(existing.clone());
+            let token = existing.clone();
+            key.0.zeroize();
+            key.1.zeroize();
+            return Ok(token);
         }
 
         let next_index = self

@@ -242,4 +242,91 @@ describe('@gate/dag runner and trajectory matchers', () => {
       runDag(piiGraph, { input: 'x', constraints: { maxHops: Number.NaN } }),
     ).rejects.toBeInstanceOf(GateError);
   });
+
+  it('prevents multi-trial .not fail-open, rejects mismatched max_tokens allowance, handles circular/BigInt args, and isolates input mutations', async () => {
+    let callIdx = 0;
+    const seenCounts: number[] = [];
+    const multiPathGraph: DagGraph = {
+      name: 'multi-path',
+      entryNode: 'router',
+      nodes: {
+        router: {
+          id: 'router',
+          run: async ({ input }) => {
+            callIdx += 1;
+            const payload = input as { count: number };
+            payload.count += 1;
+            seenCounts.push(payload.count);
+            return {
+              output: payload.count,
+              nextNode: callIdx === 1 ? 'bad' : 'good',
+              tokensIn: 10,
+              tokensOut: 10,
+            };
+          },
+        },
+        bad: { id: 'bad', run: async () => ({ output: 'bad', nextNode: null }) },
+        good: { id: 'good', run: async () => ({ output: 'good', nextNode: null }) },
+      },
+    };
+    const sharedInput = { count: 0 };
+    const multiTrace = await runDag(multiPathGraph, { input: sharedInput, trials: 2 });
+    expect(sharedInput.count).toBe(0);
+    expect(seenCounts).toEqual([1, 1]);
+    expect(multiTrace.trials[0]?.finalOutput).toBe('bad');
+    expect(multiTrace.trials[1]?.finalOutput).toBe('good');
+    expect(() => expect(multiTrace).not.toFollowPath(['router', 'bad'])).toThrow();
+    expect(() => expect(multiTrace).not.toTripLoopBreakerWithin({ maxHops: Number.NaN })).toThrow();
+
+    const oversizedStepGraph: DagGraph = {
+      name: 'oversized-step',
+      entryNode: 'boom',
+      nodes: {
+        boom: {
+          id: 'boom',
+          run: async () => ({ output: 'ok', nextNode: null, tokensIn: 200_000, tokensOut: 0 }),
+        },
+      },
+    };
+    const oversizedTrace = await runDag(oversizedStepGraph, {
+      input: 'go',
+      constraints: { maxTokens: 100_000 },
+    });
+    expect(oversizedTrace.loopBroken).toBe(true);
+    expect(oversizedTrace).not.toTripLoopBreakerWithin({ maxTokens: 1 });
+
+    const circularToolGraph: DagGraph = {
+      name: 'circular-tool',
+      entryNode: 'caller',
+      tools: {
+        echo: async (args) => ({ id: BigInt(42), echo: args }),
+      },
+      nodes: {
+        caller: {
+          id: 'caller',
+          run: async ({ callTool }) => {
+            const cyclic: Record<string, unknown> = { ok: true };
+            cyclic.self = cyclic;
+            await callTool('echo', cyclic);
+            return { output: 'ok', nextNode: null, tokensIn: 5, tokensOut: 5 };
+          },
+        },
+      },
+    };
+    const cyclicTrace = await runDag(circularToolGraph, { input: 'x' });
+    expect(cyclicTrace.passCaretK).toBe(1);
+    expect(cyclicTrace.events.some((e) => e.type === 'tool_error')).toBe(false);
+
+    const protoGraph: DagGraph = {
+      name: 'proto-node',
+      entryNode: 'start',
+      nodes: {
+        start: {
+          id: 'start',
+          run: async () => ({ output: 'ok', nextNode: 'toString' }),
+        },
+      },
+    };
+    await expect(runDag(protoGraph, { input: 'x' })).rejects.toBeInstanceOf(GateError);
+  });
 });

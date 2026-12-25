@@ -16,6 +16,10 @@ export function redactJson(jsonStr: string, rules: SensitiveRule[]): NativeRedac
   return loadNativePii().redactJson(jsonStr, rules);
 }
 
+export function scanJson(jsonStr: string, rules: SensitiveRule[]): NativeFinding[] {
+  return loadNativePii().scanJson(jsonStr, rules);
+}
+
 export function rehydrateText(text: string, handle: NativeSessionHandle): string {
   return loadNativePii().rehydrateText(text, handle);
 }
