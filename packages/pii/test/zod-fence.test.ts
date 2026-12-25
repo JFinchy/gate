@@ -257,13 +257,57 @@ describe('@gate/pii Zod fence & @gate/mcp integration', () => {
         email: z.string().describe('@sensitive:EMAIL'),
       }),
     );
-    expect(extractSensitiveRules(RecursiveSetSchema)).toEqual([
-      { path: ['email'], entityType: 'EMAIL' },
-    ]);
+    expect(() => extractSensitiveRules(RecursiveSetSchema)).toThrowError(GateError);
+
+    const NonSensitiveRecursiveSet: z.ZodTypeAny = z.lazy(() =>
+      z.object({
+        items: z.set(NonSensitiveRecursiveSet),
+        id: z.string(),
+      }),
+    );
+    expect(extractSensitiveRules(NonSensitiveRecursiveSet)).toEqual([]);
+
+    const SensitiveRecordKey = z.record(z.string().describe('@sensitive:EMAIL'), z.string());
+    expect(() => extractSensitiveRules(SensitiveRecordKey)).toThrowError(GateError);
 
     const SensitiveSetSchema = z.object({
       items: z.set(z.object({ email: z.string().describe('@sensitive:EMAIL') })),
     });
     expect(() => extractSensitiveRules(SensitiveSetSchema)).toThrowError(GateError);
+
+    // MCP-like envelopes with leaf content rules must still scan string content, sibling fields, and catchall keys.
+    const s1 = z.object({
+      content: z.string().describe('@sensitive:PII'),
+      structuredContent: z.object({ id: z.string() }).optional(),
+    });
+    expect(
+      createZodPiiFence(s1).scan({
+        content: 'Alice 123-45-6789',
+        structuredContent: { id: '1' },
+      }),
+    ).toHaveLength(1);
+
+    const s2 = z.object({
+      content: z.string().describe('@sensitive:PII'),
+      toolName: z.string().describe('@sensitive:SECRET'),
+    });
+    expect(
+      createZodPiiFence(s2).scan({
+        content: [{ type: 'text', text: '{}' }],
+        toolName: 'sk-live-secret',
+      }),
+    ).toHaveLength(1);
+
+    const s3 = z
+      .object({
+        content: z.string().describe('@sensitive:PII'),
+      })
+      .catchall(z.string().describe('@sensitive:SECRET'));
+    expect(
+      createZodPiiFence(s3).scan({
+        content: [{ type: 'text', text: '{}' }],
+        raw: 'my-secret',
+      }),
+    ).toHaveLength(1);
   });
 });

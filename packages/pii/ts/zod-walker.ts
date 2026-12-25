@@ -79,10 +79,78 @@ function unwrapSchema(
   return { inner: current, entityType };
 }
 
-function hasSensitiveAnnotation(schema: z.ZodTypeAny, activeLazies: Set<object>): boolean {
-  const probeRules: SensitiveRule[] = [];
-  walkZodSchema(schema, ['*'], probeRules, activeLazies, []);
-  return probeRules.length > 0;
+function containsSensitiveAnnotation(schema: z.ZodTypeAny, visited = new Set<object>()): boolean {
+  const { inner, entityType } = unwrapSchema(schema);
+  if (entityType !== undefined) {
+    return true;
+  }
+  if (visited.has(inner)) {
+    return false;
+  }
+  visited.add(inner);
+
+  const def = inner._def as ZodDefLike;
+  if (def.typeName === 'ZodLazy' && typeof def.getter === 'function') {
+    return containsSensitiveAnnotation(def.getter(), visited);
+  }
+  if (def.typeName === 'ZodObject') {
+    const rawShape = def.shape;
+    const shape = typeof rawShape === 'function' ? rawShape() : (rawShape ?? {});
+    for (const fieldSchema of Object.values(shape)) {
+      if (containsSensitiveAnnotation(fieldSchema, visited)) {
+        return true;
+      }
+    }
+    if (def.catchall !== undefined) {
+      const catchallTypeName = (def.catchall._def as ZodDefLike).typeName;
+      if (catchallTypeName !== 'ZodNever' && containsSensitiveAnnotation(def.catchall, visited)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (def.typeName === 'ZodArray' && def.type !== undefined) {
+    return containsSensitiveAnnotation(def.type, visited);
+  }
+  if (def.typeName === 'ZodRecord' || def.typeName === 'ZodMap') {
+    return (
+      (def.keyType !== undefined && containsSensitiveAnnotation(def.keyType, visited)) ||
+      (def.valueType !== undefined && containsSensitiveAnnotation(def.valueType, visited))
+    );
+  }
+  if (def.typeName === 'ZodSet') {
+    return def.valueType !== undefined && containsSensitiveAnnotation(def.valueType, visited);
+  }
+  if (
+    (def.typeName === 'ZodUnion' || def.typeName === 'ZodDiscriminatedUnion') &&
+    def.options !== undefined
+  ) {
+    const branchList = Array.isArray(def.options) ? def.options : Array.from(def.options.values());
+    return branchList.some((branch) => containsSensitiveAnnotation(branch, visited));
+  }
+  if (def.typeName === 'ZodIntersection') {
+    return (
+      (def.left !== undefined && containsSensitiveAnnotation(def.left, visited)) ||
+      (def.right !== undefined && containsSensitiveAnnotation(def.right, visited))
+    );
+  }
+  if (def.typeName === 'ZodPipeline') {
+    return (
+      (def.in !== undefined && containsSensitiveAnnotation(def.in, visited)) ||
+      (def.out !== undefined && containsSensitiveAnnotation(def.out, visited))
+    );
+  }
+  if (def.typeName === 'ZodTuple' && Array.isArray(def.items)) {
+    if (
+      def.items.some((item) => item !== undefined && containsSensitiveAnnotation(item, visited))
+    ) {
+      return true;
+    }
+    return (
+      def.rest !== undefined && def.rest !== null && containsSensitiveAnnotation(def.rest, visited)
+    );
+  }
+  return false;
 }
 
 function walkZodSchema(
@@ -142,6 +210,13 @@ function walkZodSchema(
   }
 
   if (def.typeName === 'ZodRecord' && def.valueType !== undefined) {
+    if (def.keyType !== undefined && containsSensitiveAnnotation(def.keyType)) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `Unsupported @sensitive annotation on ZodRecord keyType at "${path.join('.') || '$'}".`,
+      );
+    }
     walkZodSchema(def.valueType, [...path, '*'], rules, activeLazies, exclusions, entityType);
     return;
   }
@@ -151,8 +226,8 @@ function walkZodSchema(
       entityType !== undefined ||
       (def.typeName === 'ZodMap' &&
         def.keyType !== undefined &&
-        hasSensitiveAnnotation(def.keyType, activeLazies)) ||
-      (def.valueType !== undefined && hasSensitiveAnnotation(def.valueType, activeLazies));
+        containsSensitiveAnnotation(def.keyType)) ||
+      (def.valueType !== undefined && containsSensitiveAnnotation(def.valueType));
     if (hasNestedSensitive) {
       throw new GateError(
         'GATE_PII_FAIL_CLOSED',

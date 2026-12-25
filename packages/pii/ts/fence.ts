@@ -140,7 +140,13 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
   };
 
-  const scanValue = (payload: unknown): PiiFinding[] => {
+  const scanValue = (
+    payload: unknown,
+    activeRules: readonly SensitiveRule[] = rules,
+  ): PiiFinding[] => {
+    if (activeRules.length === 0) {
+      return [];
+    }
     let serialized: string | undefined;
     try {
       serialized = JSON.stringify(payload);
@@ -155,7 +161,7 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
       );
     }
     try {
-      return scanJson(serialized, rules);
+      return scanJson(serialized, [...activeRules]);
     } catch (err) {
       throw toFailClosedError(err, 'Native PII scan failed');
     }
@@ -196,8 +202,6 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
   const rulesTargetRootArray = rules.some(
     (r) => r.path[0] === '*' || /^\d+$/.test(r.path[0] ?? ''),
   );
-  const rulesTargetNestedContent = rules.some((r) => r.path[0] === 'content' && r.path.length >= 2);
-  const rulesHaveLeafContent = rules.some((r) => r.path.length === 1 && r.path[0] === 'content');
 
   const scanImpl = (payload: unknown): PiiFinding[] => {
     const findings: PiiFinding[] = [];
@@ -216,11 +220,30 @@ export function createZodPiiFence<TSchema extends z.ZodTypeAny>(
     }
 
     if (isMcpEnvelope(payload)) {
-      if (!rulesHaveLeafContent || rulesTargetNestedContent) {
-        findings.push(...scanValue(payload));
+      const hasMcpContent = isMcpContentArray(payload.content);
+      const topLevelRules = hasMcpContent
+        ? rules
+            .filter((r) => !(r.path.length === 1 && r.path[0] === 'content'))
+            .map((r) => {
+              if (r.path.length === 1 && r.path[0] === '*') {
+                return {
+                  ...r,
+                  exclusions: [...(r.exclusions ?? []), { segmentIndex: 0, keys: ['content'] }],
+                };
+              }
+              return r;
+            })
+        : rules;
+
+      if (topLevelRules.length > 0) {
+        findings.push(...scanValue(payload, topLevelRules));
       }
-      if (isMcpContentArray(payload.content)) {
-        scanTextBlocks(payload.content, 'content', findings);
+      if (hasMcpContent) {
+        scanTextBlocks(
+          payload.content as Array<{ type: string; text?: unknown }>,
+          'content',
+          findings,
+        );
       }
       if (payload.structuredContent !== undefined) {
         const structuredFindings = scanValue(payload.structuredContent);
