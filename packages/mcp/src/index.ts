@@ -22,6 +22,7 @@ export {
   type FuzzReport,
   type FuzzToolOptions,
 } from './fuzzer.js';
+export { createPiiGuardrail, createPromptInjectionGuardrail } from './guardrail.js';
 export type {
   McpContentBlock,
   McpFrameRecord,

@@ -110,3 +110,11 @@ export {
   formatTerminalReport,
   type TerminalReportOptions,
 } from './reporter.js';
+
+export {
+  evaluateGuardrail,
+  formatGuardrailReport,
+  type EvaluateGuardrailOptions,
+  type GuardrailEvalFailure,
+  type GuardrailEvalResult,
+} from './guardrail-eval.js';
