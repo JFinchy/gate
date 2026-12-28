@@ -9,11 +9,26 @@ export interface DagNodeResult {
 
 export type DagToolFn = (args: Record<string, unknown>) => Promise<unknown> | unknown;
 
+export interface SandboxHandle {
+  readonly sandboxId: string;
+  exec?(
+    command: string,
+    args?: readonly string[],
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  snapshot?(): Promise<unknown>;
+  teardown(): Promise<void>;
+}
+
+export interface SandboxHook {
+  setup(trialIndex: number, input: unknown): Promise<SandboxHandle>;
+}
+
 export interface DagNodeContext {
   input: unknown;
   state: Record<string, unknown>;
   callTool: (toolName: string, args?: Record<string, unknown>) => Promise<unknown>;
   emitTrace?: ((event: TraceEvent) => void) | undefined;
+  sandbox?: SandboxHandle | undefined;
 }
 
 export interface DagNode {
@@ -47,6 +62,7 @@ export interface DagRunOptions {
   toolMocks?: Record<string, DagToolFn> | undefined;
   constraints?: DagConstraints | undefined;
   piiScanner?: PiiScanner | undefined;
+  sandbox?: SandboxHook | undefined;
 }
 
 export type LoopBreakReason = 'max_hops' | 'max_tokens' | 'repeated_fault';

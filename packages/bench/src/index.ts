@@ -42,6 +42,12 @@ export {
   type ImportFailedTracesOptions,
 } from './dataset.js';
 export {
+  importAgentDojo,
+  importJsonlBenchmark,
+  type ImportAgentDojoOptions,
+  type ImportJsonlBenchmarkOptions,
+} from './importers.js';
+export {
   checkJudgePinning,
   comparePairwiseBlind,
   evaluateBinaryRubric,

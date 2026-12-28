@@ -13,4 +13,6 @@ export type {
   DagTrace,
   FaultRule,
   LoopBreakReason,
+  SandboxHandle,
+  SandboxHook,
 } from './types.js';
