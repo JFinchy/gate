@@ -12,6 +12,7 @@ export { OllamaAdapter, type OllamaAdapterOptions } from './adapters/ollama.js';
 export { OpenRouterAdapter, type OpenRouterAdapterOptions } from './adapters/openrouter.js';
 export { runCli, type CliIo } from './cli.js';
 export {
+  checkJudgePinning,
   comparePairwiseBlind,
   evaluateBinaryRubric,
   stripModelIdentity,

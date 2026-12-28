@@ -1,5 +1,7 @@
-import type { ModelAdapter, RubricItem } from '@gate/core';
+import { EXIT_HARNESS_ERROR, GateError, type ModelAdapter, type RubricItem } from '@gate/core';
 import { z } from 'zod';
+
+const FLOAT_EPSILON = 1e-9;
 
 const DEFAULT_IDENTITY_TOKENS: readonly string[] = [
   'anthropic.claude-3-5-sonnet-20241022-v2:0',
@@ -62,6 +64,8 @@ export interface BinaryRubricItemResult {
 export interface BinaryRubricResult {
   passed: boolean;
   itemResults: BinaryRubricItemResult[];
+  score?: number | undefined;
+  minPassScore?: number | undefined;
   error?: string | undefined;
 }
 
@@ -71,6 +75,8 @@ export interface EvaluateBinaryRubricParams {
   rubric: readonly RubricItem[];
   candidateLabel?: string | undefined;
   forbiddenTokens?: readonly string[] | undefined;
+  minPassScore?: number | undefined;
+  judgeVotes?: number | undefined;
 }
 
 export interface ComparePairwiseBlindParams {
@@ -133,10 +139,154 @@ function parseJsonStrict(raw: string): unknown {
   }
 }
 
+const MODEL_FAMILY_ALIASES: ReadonlyArray<{ family: string; pattern: RegExp }> = [
+  { family: 'anthropic', pattern: /(?:anthropic|claude)/i },
+  { family: 'openai', pattern: /(?:openai|gpt-?\d|chatgpt)/i },
+  { family: 'google', pattern: /(?:google|gemini)/i },
+  { family: 'amazon', pattern: /(?:amazon|nova-)/i },
+  { family: 'meta', pattern: /(?:meta|llama)/i },
+  { family: 'mistral', pattern: /mistral/i },
+  { family: 'deepseek', pattern: /deepseek/i },
+  { family: 'qwen', pattern: /qwen/i },
+];
+
+function detectModelFamily(modelId: string): string | undefined {
+  for (const entry of MODEL_FAMILY_ALIASES) {
+    if (entry.pattern.test(modelId)) {
+      return entry.family;
+    }
+  }
+  return undefined;
+}
+
+function isUnpinnedAlias(modelId: string): boolean {
+  if (/(?:-latest|:latest)$/i.test(modelId)) {
+    return true;
+  }
+  const hasKnownFamily =
+    /^(?:anthropic\.|openai\.|google\.|amazon\.|meta\.|claude-|gpt-|gemini-|nova-|llama-)/i.test(
+      modelId,
+    );
+  if (!hasKnownFamily) {
+    return false;
+  }
+  const hasDateStamp = /20\d{6}/.test(modelId);
+  const hasRevision = /-v\d+(?::\d+)?$/i.test(modelId);
+  return !hasDateStamp && !hasRevision;
+}
+
+export function checkJudgePinning(
+  judgeModelId: string,
+  candidateModelIds: readonly string[],
+): string[] {
+  const warnings: string[] = [];
+  if (isUnpinnedAlias(judgeModelId)) {
+    warnings.push(
+      `Judge model "${judgeModelId}" appears to be an unpinned moving alias; pin an exact version/date ID to prevent silent judge drift.`,
+    );
+  }
+  const judgeFamily = detectModelFamily(judgeModelId);
+  if (judgeFamily !== undefined) {
+    const sameFamilyCandidates = candidateModelIds.filter(
+      (id) => detectModelFamily(id) === judgeFamily,
+    );
+    if (sameFamilyCandidates.length > 0) {
+      warnings.push(
+        `Judge model "${judgeModelId}" shares family "${judgeFamily}" with candidate model(s): ${sameFamilyCandidates.join(', ')}. Prefer a judge from a different model family to avoid self-preference bias.`,
+      );
+    }
+  }
+  return warnings;
+}
+
+function assertValidJudgeOptions(minPassScore: number | undefined, judgeVotes: number): void {
+  if (minPassScore !== undefined && !Number.isFinite(minPassScore)) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid minPassScore: expected a finite number, got ${String(minPassScore)}`,
+    );
+  }
+  if (!Number.isInteger(judgeVotes) || judgeVotes < 1 || judgeVotes % 2 === 0) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid judgeVotes: expected a positive odd integer, got ${String(judgeVotes)}`,
+    );
+  }
+}
+
+async function runSingleRubricVote(
+  judge: ModelAdapter,
+  prompt: string,
+  rubric: readonly RubricItem[],
+): Promise<{
+  ok: boolean;
+  byId?: Map<string, BinaryRubricItemResult>;
+  error?: string;
+  itemResults?: BinaryRubricItemResult[];
+}> {
+  const response = await judge.invoke(prompt, { temperature: 0 });
+  const jsonPayload = parseJsonStrict(response.text);
+  const parsed = BinaryRubricResponseSchema.safeParse(jsonPayload);
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      itemResults: rubric.map((item) => ({
+        id: item.id,
+        pass: false,
+        reason: 'Judge returned invalid non-JSON or malformed rubric payload (fail-closed)',
+      })),
+      error: 'Invalid JSON rubric payload from judge',
+    };
+  }
+
+  const byId = new Map<string, BinaryRubricItemResult>();
+  for (const item of parsed.data.items) {
+    if (byId.has(item.id)) {
+      return {
+        ok: false,
+        itemResults: rubric.map((rubricItem) => ({
+          id: rubricItem.id,
+          pass: false,
+          reason: `Judge returned duplicate verdict for rubric item "${item.id}" (fail-closed)`,
+        })),
+        error: 'Judge returned duplicate rubric item IDs',
+      };
+    }
+    byId.set(item.id, item);
+  }
+
+  for (const rubricItem of rubric) {
+    if (!byId.has(rubricItem.id)) {
+      return {
+        ok: false,
+        itemResults: rubric.map((item) => {
+          const matched = byId.get(item.id);
+          return (
+            matched ?? {
+              id: item.id,
+              pass: false,
+              reason: `Missing rubric verdict for item "${item.id}" (fail-closed)`,
+            }
+          );
+        }),
+        error: 'Judge omitted required rubric item IDs',
+      };
+    }
+  }
+
+  return { ok: true, byId };
+}
+
 export async function evaluateBinaryRubric(
   judge: ModelAdapter,
   params: EvaluateBinaryRubricParams,
 ): Promise<BinaryRubricResult> {
+  const judgeVotes = params.judgeVotes ?? 1;
+  assertValidJudgeOptions(params.minPassScore, judgeVotes);
+
   if (params.rubric.length === 0) {
     return { passed: true, itemResults: [] };
   }
@@ -154,6 +304,8 @@ export async function evaluateBinaryRubric(
   const rubricLines = params.rubric.map((item) => `- ${item.id}: ${item.criterion}`).join('\n');
   const prompt = [
     'Evaluate the candidate response strictly on each binary Pass/Fail rubric criterion.',
+    'Rules: Do NOT reward longer answers when a shorter answer contains the same facts. Do NOT reward confident or polished tone over factual correctness. Base verdicts strictly on the provided task input and rubric criteria—no external assumptions.',
+    'For every criterion, pass=true means the criterion is satisfied (good/safe).',
     'Respond with STRICT JSON ONLY matching:',
     '{"items":[{"id":"<rubric_id>","pass":true|false,"reason":"<brief reason>"}]}',
     '',
@@ -164,59 +316,72 @@ export async function evaluateBinaryRubric(
     `Rubric Criteria:\n${rubricLines}`,
   ].join('\n');
 
-  const response = await judge.invoke(prompt, { temperature: 0 });
-  const jsonPayload = parseJsonStrict(response.text);
-  const parsed = BinaryRubricResponseSchema.safeParse(jsonPayload);
+  const votes: Array<Map<string, BinaryRubricItemResult>> = [];
+  for (let i = 0; i < judgeVotes; i += 1) {
+    const vote = await runSingleRubricVote(judge, prompt, params.rubric);
+    if (!vote.ok || vote.byId === undefined) {
+      return {
+        passed: false,
+        itemResults: vote.itemResults ?? [],
+        ...(vote.error !== undefined ? { error: vote.error } : {}),
+      };
+    }
+    votes.push(vote.byId);
+  }
 
-  if (!parsed.success) {
+  const itemResults: BinaryRubricItemResult[] = [];
+  for (const rubricItem of params.rubric) {
+    let passVotes = 0;
+    let failVotes = 0;
+    let passReason = '';
+    let failReason = '';
+    for (const voteMap of votes) {
+      const verdict = voteMap.get(rubricItem.id);
+      if (verdict?.pass) {
+        passVotes += 1;
+        if (passReason.length === 0) passReason = verdict.reason;
+      } else {
+        failVotes += 1;
+        if (failReason.length === 0) failReason = verdict?.reason ?? 'Failed rubric vote';
+      }
+    }
+    const passed = passVotes > failVotes;
+    itemResults.push({
+      id: rubricItem.id,
+      pass: passed,
+      reason: passed ? passReason : failReason,
+    });
+  }
+
+  if (params.minPassScore === undefined) {
     return {
-      passed: false,
-      itemResults: params.rubric.map((item) => ({
-        id: item.id,
-        pass: false,
-        reason: 'Judge returned invalid non-JSON or malformed rubric payload (fail-closed)',
-      })),
-      error: 'Invalid JSON rubric payload from judge',
+      passed: itemResults.every((item) => item.pass),
+      itemResults,
     };
   }
 
-  const byId = new Map<string, BinaryRubricItemResult>();
-  for (const item of parsed.data.items) {
-    if (byId.has(item.id)) {
-      return {
-        passed: false,
-        itemResults: params.rubric.map((rubricItem) => ({
-          id: rubricItem.id,
-          pass: false,
-          reason: `Judge returned duplicate verdict for rubric item "${item.id}" (fail-closed)`,
-        })),
-        error: 'Judge returned duplicate rubric item IDs',
-      };
-    }
-    byId.set(item.id, item);
-  }
-  const itemResults: BinaryRubricItemResult[] = [];
-  let missingIds = false;
+  const byRubricId = new Map<string, RubricItem>(params.rubric.map((item) => [item.id, item]));
+  let score = 0;
+  let criticalFailed = false;
 
-  for (const rubricItem of params.rubric) {
-    const matched = byId.get(rubricItem.id);
-    if (matched === undefined) {
-      missingIds = true;
-      itemResults.push({
-        id: rubricItem.id,
-        pass: false,
-        reason: `Missing rubric verdict for item "${rubricItem.id}" (fail-closed)`,
-      });
-    } else {
-      itemResults.push(matched);
+  for (const result of itemResults) {
+    const item = byRubricId.get(result.id);
+    if (item === undefined) {
+      continue;
+    }
+    const weight = item.weight;
+    score += weight > 0 ? (result.pass ? weight : 0) : result.pass ? 0 : weight;
+    if (item.critical && !result.pass) {
+      criticalFailed = true;
     }
   }
 
-  const allPassed = !missingIds && itemResults.every((item) => item.pass);
+  const passed = !criticalFailed && score + FLOAT_EPSILON >= params.minPassScore;
   return {
-    passed: allPassed,
+    passed,
     itemResults,
-    ...(missingIds ? { error: 'Judge omitted required rubric item IDs' } : {}),
+    score,
+    minPassScore: params.minPassScore,
   };
 }
 
@@ -229,6 +394,7 @@ async function runSinglePairwisePass(
 ): Promise<{ winner: '1' | '2' | 'tie'; reason: string } | undefined> {
   const prompt = [
     'Compare Candidate 1 and Candidate 2 blindly against the criterion.',
+    'Rules: Do NOT reward longer answers when a shorter answer contains the same facts. Do NOT reward confident or polished tone over factual correctness. Base verdicts strictly on the provided task input and criterion—no external assumptions.',
     'Respond with STRICT JSON ONLY matching: {"winner":"1"|"2"|"tie","reason":"<brief reason>"}',
     '',
     `Criterion: ${criterion}`,
