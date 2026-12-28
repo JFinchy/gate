@@ -12,6 +12,7 @@ import {
   parseGoldenSet,
 } from '@gate/core';
 import { MockModelAdapter } from './adapters/mock.js';
+import { formatArenaTable, runPairwiseArena } from './arena.js';
 import {
   evaluateJudgeCalibration,
   formatCalibrationReport,
@@ -30,10 +31,13 @@ const HELP_TEXT = [
   'Usage:',
   '  gate-bench run --golden-set <path> [--baseline <path>] [--mock] [--trials <n>] [--json]',
   '  gate-bench calibrate --calibration-set <path> [--min-agreement <0..1>] [--min-kappa <-1..1>] [--mock] [--json]',
+  '  gate-bench arena --golden-set <path> --criterion "<text>" [--mock] [--seed <n>] [--json]',
   '',
   'Options:',
   '  --golden-set <path>       Path to Golden Set JSON (schemaVersion "1.0")',
   '  --calibration-set <path>  Path to human-labeled CalibrationSet JSON',
+  '  --criterion <text>        Pairwise arena judging criterion',
+  '  --seed <n>                Deterministic bootstrap seed for arena CIs (default: 42)',
   '  --baseline <path>         Optional EvalSummary baseline JSON to gate against',
   '  --mock                    Run offline using deterministic MockModelAdapters',
   '  --trials <n>              Trials per case for pass^k / pass@k evaluation (default: 1)',
@@ -159,6 +163,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
       options: {
         'golden-set': { type: 'string' },
         'calibration-set': { type: 'string' },
+        criterion: { type: 'string' },
+        seed: { type: 'string' },
         baseline: { type: 'string' },
         mock: { type: 'boolean', default: false },
         trials: { type: 'string' },
@@ -226,11 +232,75 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
       return calResult.exitCode;
     }
 
+    if (subcommand === 'arena') {
+      const goldenPath = parsed.values['golden-set'];
+      const criterion = parsed.values.criterion;
+      if (goldenPath === undefined || goldenPath.trim().length === 0) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          'Missing required option --golden-set <path>',
+        );
+      }
+      if (criterion === undefined || criterion.trim().length === 0) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          'Missing required option --criterion "<text>"',
+        );
+      }
+      if (!parsed.values.mock) {
+        throw new GateError(
+          'GATE_BENCH_AUTH_MISSING',
+          EXIT_HARNESS_ERROR,
+          'Live pairwise arena requires explicit adapter configuration or --mock for offline mode.',
+        );
+      }
+      const rawGolden = await loadJsonFile(goldenPath, 'GATE_SCHEMA_INVALID');
+      const goldenSet = parseGoldenSet(rawGolden);
+      const seed =
+        parsed.values.seed !== undefined && /^-?\d+$/.test(parsed.values.seed.trim())
+          ? Number.parseInt(parsed.values.seed.trim(), 10)
+          : undefined;
+      if (parsed.values.seed !== undefined && seed === undefined) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Invalid --seed value "${parsed.values.seed}". Expected an integer.`,
+        );
+      }
+      const models = buildOfflineMockAdapters(goldenSet.cases);
+      const mockJudge = new MockModelAdapter({
+        modelId: 'mock-arena-judge',
+        provider: 'mock',
+        handler: (prompt) => {
+          const parts = prompt.split('Candidate 2:');
+          const c1 = parts[0]?.split('Candidate 1:')[1] ?? '';
+          const c2 = parts[1] ?? '';
+          const winner = c1.length > c2.length ? '1' : c2.length > c1.length ? '2' : 'tie';
+          return JSON.stringify({ winner, reason: 'Offline mock comparison' });
+        },
+      });
+      const arenaResult = await runPairwiseArena({
+        goldenSet,
+        models,
+        judge: mockJudge,
+        criterion,
+        ...(seed !== undefined ? { seed } : {}),
+      });
+      if (parsed.values.json) {
+        out(JSON.stringify(arenaResult, null, 2));
+      } else {
+        out(formatArenaTable(arenaResult.rankings));
+      }
+      return EXIT_PASS;
+    }
+
     if (subcommand !== 'run') {
       throw new GateError(
         'GATE_SCHEMA_INVALID',
         EXIT_HARNESS_ERROR,
-        `Unknown or missing command "${subcommand ?? ''}". Expected "gate-bench run" or "gate-bench calibrate".`,
+        `Unknown or missing command "${subcommand ?? ''}". Expected "gate-bench run", "gate-bench calibrate", or "gate-bench arena".`,
       );
     }
 

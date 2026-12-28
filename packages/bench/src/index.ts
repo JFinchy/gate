@@ -11,6 +11,17 @@ export {
 export { OllamaAdapter, type OllamaAdapterOptions } from './adapters/ollama.js';
 export { OpenRouterAdapter, type OpenRouterAdapterOptions } from './adapters/openrouter.js';
 export {
+  computeBradleyTerryRatings,
+  formatArenaTable,
+  runPairwiseArena,
+  type ArenaRankingRow,
+  type BradleyTerryOptions,
+  type BradleyTerryResult,
+  type PairwiseArenaResult,
+  type PairwiseMatchRecord,
+  type RunPairwiseArenaOptions,
+} from './arena.js';
+export {
   CalibrationCaseSchema,
   CalibrationSetSchema,
   evaluateJudgeCalibration,
