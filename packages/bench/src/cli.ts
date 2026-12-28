@@ -12,6 +12,11 @@ import {
   parseGoldenSet,
 } from '@gate/core';
 import { MockModelAdapter } from './adapters/mock.js';
+import {
+  evaluateJudgeCalibration,
+  formatCalibrationReport,
+  parseCalibrationSet,
+} from './calibration.js';
 import { formatParetoTable } from './pareto.js';
 import { estimateCostUsd } from './pricing.js';
 import { runBenchmark } from './runner.js';
@@ -22,15 +27,20 @@ export interface CliIo {
 }
 
 const HELP_TEXT = [
-  'Usage: gate-bench run --golden-set <path> [--baseline <path>] [--mock] [--trials <n>] [--json]',
+  'Usage:',
+  '  gate-bench run --golden-set <path> [--baseline <path>] [--mock] [--trials <n>] [--json]',
+  '  gate-bench calibrate --calibration-set <path> [--min-agreement <0..1>] [--min-kappa <-1..1>] [--mock] [--json]',
   '',
   'Options:',
-  '  --golden-set <path>  Path to Golden Set JSON (schemaVersion "1.0")',
-  '  --baseline <path>    Optional EvalSummary baseline JSON to gate against',
-  '  --mock               Run offline using deterministic MockModelAdapters (nova-lite, claude-haiku, claude-sonnet)',
-  '  --trials <n>         Trials per case for pass^k / pass@k evaluation (default: 1)',
-  '  --json               Output machine-readable JSON instead of terminal tables',
-  '  -h, --help           Show this help message',
+  '  --golden-set <path>       Path to Golden Set JSON (schemaVersion "1.0")',
+  '  --calibration-set <path>  Path to human-labeled CalibrationSet JSON',
+  '  --baseline <path>         Optional EvalSummary baseline JSON to gate against',
+  '  --mock                    Run offline using deterministic MockModelAdapters',
+  '  --trials <n>              Trials per case for pass^k / pass@k evaluation (default: 1)',
+  '  --min-agreement <0..1>    Minimum judge/human exact agreement (default: 0.85)',
+  '  --min-kappa <-1..1>       Minimum Cohen kappa score (default: 0.7)',
+  '  --json                    Output machine-readable JSON instead of terminal tables',
+  '  -h, --help                Show this help message',
 ].join('\n');
 
 async function loadJsonFile(
@@ -148,9 +158,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
       allowPositionals: true,
       options: {
         'golden-set': { type: 'string' },
+        'calibration-set': { type: 'string' },
         baseline: { type: 'string' },
         mock: { type: 'boolean', default: false },
         trials: { type: 'string' },
+        'min-agreement': { type: 'string' },
+        'min-kappa': { type: 'string' },
         json: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -162,11 +175,62 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
     }
 
     const subcommand = parsed.positionals[0];
+    if (subcommand === 'calibrate') {
+      const calPath = parsed.values['calibration-set'];
+      if (calPath === undefined || calPath.trim().length === 0) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          'Missing required option --calibration-set <path>',
+        );
+      }
+      if (!parsed.values.mock) {
+        throw new GateError(
+          'GATE_BENCH_AUTH_MISSING',
+          EXIT_HARNESS_ERROR,
+          'Live judge calibration requires explicit adapter configuration or --mock for offline mode.',
+        );
+      }
+      const rawCal = await loadJsonFile(calPath, 'GATE_SCHEMA_INVALID');
+      const calSet = parseCalibrationSet(rawCal);
+      const minAgreement =
+        parsed.values['min-agreement'] !== undefined
+          ? Number(parsed.values['min-agreement'])
+          : undefined;
+      const minKappa =
+        parsed.values['min-kappa'] !== undefined ? Number(parsed.values['min-kappa']) : undefined;
+
+      const mockJudge = new MockModelAdapter({
+        modelId: calSet.judgeModelId,
+        provider: 'mock',
+        handler: (prompt) => {
+          const matched = calSet.cases.find((c) => prompt.includes(c.candidateOutput));
+          const pass = matched?.humanVerdict ?? false;
+          const items = (matched?.rubric ?? []).map((item) => ({
+            id: item.id,
+            pass,
+            reason: pass ? 'Matches human label' : 'Failed rubric criterion',
+          }));
+          return JSON.stringify({ items });
+        },
+      });
+      const calResult = await evaluateJudgeCalibration(mockJudge, calSet, {
+        ...(minAgreement !== undefined ? { minAgreement } : {}),
+        ...(minKappa !== undefined ? { minKappa } : {}),
+      });
+      if (parsed.values.json) {
+        out(JSON.stringify(calResult, null, 2));
+      } else {
+        out(formatCalibrationReport(calResult));
+      }
+      return calResult.exitCode;
+    }
+
     if (subcommand !== 'run') {
       throw new GateError(
         'GATE_SCHEMA_INVALID',
         EXIT_HARNESS_ERROR,
-        `Unknown or missing command "${subcommand ?? ''}". Expected "gate-bench run".`,
+        `Unknown or missing command "${subcommand ?? ''}". Expected "gate-bench run" or "gate-bench calibrate".`,
       );
     }
 

@@ -10,6 +10,18 @@ export {
 } from './adapters/mock.js';
 export { OllamaAdapter, type OllamaAdapterOptions } from './adapters/ollama.js';
 export { OpenRouterAdapter, type OpenRouterAdapterOptions } from './adapters/openrouter.js';
+export {
+  CalibrationCaseSchema,
+  CalibrationSetSchema,
+  evaluateJudgeCalibration,
+  formatCalibrationReport,
+  parseCalibrationSet,
+  type CalibrationCase,
+  type CalibrationMismatch,
+  type CalibrationPolicy,
+  type CalibrationSet,
+  type JudgeCalibrationResult,
+} from './calibration.js';
 export { runCli, type CliIo } from './cli.js';
 export {
   checkJudgePinning,
