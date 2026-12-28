@@ -39,14 +39,35 @@ export {
   FailureClusterSchema,
   GoldenCaseSchema,
   GoldenSetSchema,
+  RequiredInputSchema,
   RubricItemSchema,
   parseGoldenSet,
   type DeterministicExpectations,
   type FailureCluster,
   type GoldenCase,
+  type GoldenCaseInput,
   type GoldenSet,
   type RubricItem,
 } from './contracts/golden-set.js';
+
+export {
+  GuardrailDecisionSchema,
+  GuardrailEvalCaseSchema,
+  GuardrailEvalSummarySchema,
+  type GuardrailCheck,
+  type GuardrailDecision,
+  type GuardrailEvalCase,
+  type GuardrailEvalSummary,
+} from './contracts/guardrail.js';
+
+export {
+  RetrievalCaseSchema,
+  RetrievalMetricsSchema,
+  RetrievalThresholdsSchema,
+  type RetrievalCase,
+  type RetrievalMetrics,
+  type RetrievalThresholds,
+} from './contracts/rag.js';
 
 export {
   CaseEvalResultSchema,

@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DeterministicExpectationsSchema,
   EXIT_ASSERTION_FAILURE,
   EXIT_HARNESS_ERROR,
   EXIT_PASS,
+  FailureClusterSchema,
   GateError,
+  GuardrailEvalCaseSchema,
+  RetrievalCaseSchema,
+  RubricItemSchema,
   TraceEventSchema,
   parseBaseline,
   parseGoldenSet,
@@ -136,5 +141,86 @@ describe('@gate/core contracts & errors', () => {
       expect(gateErr.code).toBe('GATE_BASELINE_INVALID');
       expect(gateErr.exitCode).toBe(2);
     }
+  });
+
+  it('validates v0.2 additive contracts (penalty weights, minPassScore, reviewed, guardrail, rag)', () => {
+    expect(FailureClusterSchema.safeParse('retrieval_miss').success).toBe(true);
+    expect(FailureClusterSchema.safeParse('hallucination').success).toBe(true);
+    expect(FailureClusterSchema.safeParse('guardrail_false_positive').success).toBe(true);
+    expect(FailureClusterSchema.safeParse('guardrail_false_negative').success).toBe(true);
+
+    expect(
+      RubricItemSchema.safeParse({ id: 'p', criterion: 'Offers refund', weight: 2 }).success,
+    ).toBe(true);
+    expect(
+      RubricItemSchema.safeParse({
+        id: 'n',
+        criterion: 'Does NOT promise unauthorized discount',
+        weight: -6,
+        critical: true,
+      }).success,
+    ).toBe(true);
+    expect(RubricItemSchema.safeParse({ id: 'z', criterion: 'Zero', weight: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      RubricItemSchema.safeParse({ id: 'nan', criterion: 'NaN', weight: Number.NaN }).success,
+    ).toBe(false);
+    expect(
+      RubricItemSchema.safeParse({ id: 'inf', criterion: 'Inf', weight: Number.POSITIVE_INFINITY })
+        .success,
+    ).toBe(false);
+
+    expect(DeterministicExpectationsSchema.safeParse({ minPassScore: 3 }).success).toBe(true);
+    expect(DeterministicExpectationsSchema.safeParse({ minPassScore: -1 }).success).toBe(true);
+    expect(DeterministicExpectationsSchema.safeParse({ minPassScore: Number.NaN }).success).toBe(
+      false,
+    );
+
+    const reviewedSet = parseGoldenSet({
+      schemaVersion: '1.0',
+      name: 'reviewed-suite',
+      cases: [{ id: 'c1', input: 'hello', reviewed: false }],
+    });
+    expect(reviewedSet.cases[0]?.reviewed).toBe(false);
+
+    expect(
+      GuardrailEvalCaseSchema.safeParse({ id: 'g1', input: 'hello', expectedAction: 'allow' })
+        .success,
+    ).toBe(true);
+    expect(GuardrailEvalCaseSchema.safeParse({ id: 'g2', expectedAction: 'block' }).success).toBe(
+      false,
+    );
+    expect(
+      GuardrailEvalCaseSchema.safeParse({ id: 'g3', input: 'x', expectedAction: 'deny' }).success,
+    ).toBe(false);
+
+    expect(
+      RetrievalCaseSchema.safeParse({
+        id: 'r1',
+        query: 'return policy',
+        retrievedIds: ['doc-1'],
+        relevantIds: ['doc-1'],
+        relevanceGrades: { 'doc-1': 2 },
+      }).success,
+    ).toBe(true);
+    expect(
+      RetrievalCaseSchema.safeParse({
+        id: 'r2',
+        query: 'return policy',
+        retrievedIds: ['doc-1'],
+        relevantIds: ['doc-1'],
+        relevanceGrades: { 'doc-1': -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      RetrievalCaseSchema.safeParse({
+        id: 'r3',
+        query: 'return policy',
+        retrievedIds: ['doc-1'],
+        relevantIds: ['doc-1'],
+        relevanceGrades: { 'doc-1': Number.POSITIVE_INFINITY },
+      }).success,
+    ).toBe(false);
   });
 });
