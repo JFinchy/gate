@@ -35,6 +35,13 @@ export {
 } from './calibration.js';
 export { runCli, type CliIo } from './cli.js';
 export {
+  assertReviewedCases,
+  draftGoldenCases,
+  importFailedTracesToGoldenSet,
+  type DraftGoldenCasesOptions,
+  type ImportFailedTracesOptions,
+} from './dataset.js';
+export {
   checkJudgePinning,
   comparePairwiseBlind,
   evaluateBinaryRubric,
