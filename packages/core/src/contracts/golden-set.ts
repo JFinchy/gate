@@ -11,6 +11,10 @@ export const FailureClusterSchema = z.enum([
   'rubric_fail',
   'budget_exceeded',
   'tool_crash',
+  'retrieval_miss',
+  'hallucination',
+  'guardrail_false_positive',
+  'guardrail_false_negative',
   'unknown',
 ]);
 
@@ -20,7 +24,11 @@ export const RubricItemSchema = z
   .object({
     id: z.string().min(1),
     criterion: z.string().min(1),
-    weight: z.number().finite().positive().default(1),
+    weight: z
+      .number()
+      .finite()
+      .refine((w) => w !== 0, { message: 'Rubric weight must be non-zero' })
+      .default(1),
     critical: z.boolean().default(false),
   })
   .strict();
@@ -35,13 +43,14 @@ export const DeterministicExpectationsSchema = z.object({
   maxTokens: z.number().int().positive().optional(),
   maxHops: z.number().int().positive().optional(),
   maxLatencyMs: z.number().finite().nonnegative().optional(),
+  minPassScore: z.number().finite().optional(),
 });
 
 export type DeterministicExpectations = z.infer<typeof DeterministicExpectationsSchema>;
 
 export type GoldenCaseInput = NonNullable<unknown> | null;
 
-const RequiredInputSchema = z.custom<GoldenCaseInput>((val) => val !== undefined, {
+export const RequiredInputSchema = z.custom<GoldenCaseInput>((val) => val !== undefined, {
   message: 'Case input is required',
 });
 
@@ -51,6 +60,7 @@ export const GoldenCaseSchema = z.object({
   input: RequiredInputSchema,
   tags: z.array(z.string().min(1)).default([]),
   critical: z.boolean().default(false),
+  reviewed: z.boolean().optional(),
   expected: DeterministicExpectationsSchema.optional(),
   rubric: z.array(RubricItemSchema).default([]),
 });

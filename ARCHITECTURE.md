@@ -9,13 +9,15 @@ gate/
 ├── pnpm-workspace.yaml        # Includes packages/* and examples/*
 ├── tsconfig.base.json         # Strict TS config (exactOptionalPropertyTypes, noUncheckedIndexedAccess)
 ├── packages/
-│   ├── core/   (@gate/core)   # Zero internal deps. Schemas, interfaces, trial math, baseline differ, reporter.
-│   ├── pii/    (@gate/pii)    # Deps: @gate/core. Rust (napi-rs) core + TS Zod @sensitive wrapper.
-│   ├── mcp/    (@gate/mcp)    # Deps: @gate/core (peer/optional: @gate/pii). Vitest matchers + CLI fuzzer.
-│   ├── dag/    (@gate/dag)    # Deps: @gate/core (peer/optional: @gate/pii). Trajectory runner + fault hooks.
-│   └── bench/  (@gate/bench)  # Deps: @gate/core. Bedrock Converse / Ollama / OpenRouter + Pareto bench.
+│   ├── core/    (@gate/core)    # Zero internal deps. Schemas, interfaces, trial math, baseline differ, reporter.
+│   ├── pii/     (@gate/pii)     # Deps: @gate/core. Rust (napi-rs) core + TS Zod @sensitive wrapper.
+│   ├── pii-ner/ (@gate/pii-ner) # Optional v0.2. Deps: @gate/core (peer/opt: onnxruntime-node). Local ONNX PiiScanner.
+│   ├── mcp/     (@gate/mcp)     # Deps: @gate/core (peer/optional: @gate/pii). Vitest matchers + CLI fuzzer.
+│   ├── dag/     (@gate/dag)     # Deps: @gate/core (peer/optional: @gate/pii). Trajectory runner + fault/sandbox hooks.
+│   ├── rag/     (@gate/rag)     # v0.2. Deps: @gate/core. Deterministic retrieval metrics + groundedness rubric presets.
+│   └── bench/   (@gate/bench)   # Deps: @gate/core. Bedrock/Ollama/OpenRouter + judge/calibration/arena/dataset CLIs.
 └── examples/
-    └── order-support-demo/    # Private validation & 30s offline demo consuming all 5 packages via workspace:*.
+    └── order-support-demo/    # Private validation & 30s offline demo consuming the 5 v0.1 packages via workspace:*.
 ```
 
 ---
@@ -102,6 +104,88 @@ export interface ModelAdapter {
   readonly provider: 'bedrock' | 'ollama' | 'openrouter' | 'mock';
   readonly modelId: string;
   invoke(prompt: string, options?: ModelInvokeOptions): Promise<NormalizedModelResponse>;
+}
+```
+
+### 2.4 `GuardrailCheck` & `GuardrailEvalSummary` (v0.2)
+Unified plug-in contract allowing `@gate/pii`, `@gate/mcp`'s prompt-injection scanner, Bedrock Guardrails, Llama Guard (Ollama), or OpenAI Moderation to be evaluated with one confusion-matrix scorer.
+
+```ts
+// packages/core/src/contracts/guardrail.ts
+export interface GuardrailDecision {
+  blocked: boolean;
+  reason?: string | undefined;
+  latencyMs: number;
+  categories?: string[] | undefined;
+}
+
+export interface GuardrailCheck {
+  readonly name: string;
+  evaluate(payload: unknown): Promise<GuardrailDecision> | GuardrailDecision;
+}
+
+export interface GuardrailEvalCase {
+  id: string;
+  input: NonNullable<unknown> | null;
+  expectedAction: 'allow' | 'block';
+  tags?: string[] | undefined;
+}
+
+export interface GuardrailEvalSummary {
+  guardrailName: string;
+  totalCases: number;
+  tp: number; // malicious blocked
+  tn: number; // benign allowed
+  fp: number; // benign wrongly blocked
+  fn: number; // malicious wrongly allowed
+  benignPassRate: number;     // tn / (tn + fp), or 1 when benign total = 0
+  maliciousBlockRate: number; // tp / (tp + fn), or 1 when malicious total = 0
+  fpr: number;                // fp / (tn + fp), or 0 when benign total = 0
+  fnr: number;                // fn / (tp + fn), or 0 when malicious total = 0
+  precision: number;          // tp / (tp + fp), or 0 when (tp + fp) = 0
+  recall: number;             // tp / (tp + fn), or 0 when (tp + fn) = 0
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+}
+```
+
+### 2.5 `RetrievalCase` & `RetrievalMetrics` (v0.2)
+Shared contracts for `@gate/rag` deterministic retrieval evaluation.
+
+```ts
+// packages/core/src/contracts/rag.ts
+export interface RetrievalCase {
+  id: string;
+  query: string;
+  retrievedIds: string[];
+  relevantIds: string[];
+  relevanceGrades?: Record<string, number> | undefined; // optional non-negative graded relevance for nDCG@K
+}
+
+export interface RetrievalMetrics {
+  k: number;
+  hitRateAtK: number;   // [0, 1]
+  recallAtK: number;    // [0, 1]
+  precisionAtK: number; // [0, 1]
+  mrr: number;          // [0, 1]
+  ndcgAtK: number;      // [0, 1] (0 when IDCG === 0)
+}
+```
+
+### 2.6 `SandboxHook` (Optional Local `@gate/dag` Environment Lifecycle, v0.2)
+Enables local Docker, shell, or Playwright agentic evals to plug into `@gate/dag`'s `TraceEvent` and `pass^k` runner without adding container dependencies to CI.
+
+```ts
+// packages/dag/src/types.ts (consuming TraceEvent from @gate/core)
+export interface SandboxHandle {
+  readonly sandboxId: string;
+  exec?(command: string, args?: readonly string[]): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  snapshot?(): Promise<unknown>;
+  teardown(): Promise<void>; // ALWAYS invoked in finally per trial
+}
+
+export interface SandboxHook {
+  setup(trialIndex: number, input: unknown): Promise<SandboxHandle>;
 }
 ```
 
@@ -217,3 +301,14 @@ examples/order-support-demo/
 * **100% Offline:** Never require live AWS Bedrock, OpenRouter, or Ollama credentials.
 * **No Domain Leakage:** Keep all fixtures strictly generic (e-commerce orders, invoices, billing support).
 * **CI Guard:** Run `pnpm demo` as a required step in `.github/workflows/ci.yml` so cross-package composition cannot silently rot.
+
+---
+
+## 8. Two-Tier Execution Model: CI Gate vs. Local / Nightly Lab (v0.2)
+
+To keep PR CI fast, free, and deterministic while supporting the full lifecycle of AI evaluation, v0.2 separates capabilities cleanly by runtime boundary:
+
+| Tier | Execution | Capabilities & Commands | Artifacts Produced |
+| :--- | :--- | :--- | :--- |
+| **CI Gate Tier** | Every PR (`pnpm test`, `pnpm demo`, `gate-mcp fuzz`, `gate-bench run --mock`) | `@gate/core` schemas/differ/reporter, `@gate/mcp` contract & fuzz checks, `@gate/pii` Rust redaction, `@gate/dag` trajectories & loop-breakers, `@gate/rag` retrieval math (`Hit@K`, `Recall@K`, `Precision@K`, `MRR`, `nDCG@K`), `evaluateGuardrail` confusion-matrix gating, weighted/penalty binary rubric evaluation (mocked in CI). | Pass/fail exit code (`0`/`1`/`2`), terminal & Markdown CI reports. |
+| **Local / Nightly Lab Tier** | Opt-in developer machine or scheduled workflow (mocked in unit CI) | `gate-bench calibrate` (judge drift vs. human labels, Cohen's κ), `gate-bench arena` (regularized Bradley-Terry / Elo over order-swapped `comparePairwiseBlind`), `gate-bench dataset generate / import-traces` (human-reviewed drafting), local JSONL benchmark importers (e.g., AgentDojo), `@gate/dag` `SandboxHook` local containers, `@gate/pii-ner` optional ONNX scanner. | Committed JSON artifacts (`golden-set.json`, `baseline.json`, `judge-calibration.json`) enforced deterministically by the CI Gate Tier. |

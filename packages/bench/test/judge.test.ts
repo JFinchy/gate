@@ -1,7 +1,8 @@
-import type { GoldenSet } from '@gate/core';
+import { GateError, type GoldenSet } from '@gate/core';
 import { describe, expect, it } from 'vitest';
 import {
   MockModelAdapter,
+  checkJudgePinning,
   comparePairwiseBlind,
   evaluateBinaryRubric,
   runBenchmark,
@@ -201,5 +202,118 @@ describe('@gate/bench blind binary-rubric judge', () => {
       models: [failingModel],
     });
     expect(res.exitCode).toBe(1);
+  });
+
+  it('scores weighted/penalty binary rubrics with positive polarity and honors critical override', async () => {
+    const rubric = [
+      { id: 'refund', criterion: 'Offers refund or replacement', weight: 2, critical: false },
+      { id: 'photo', criterion: 'Asks for photo of damage', weight: 1, critical: false },
+      { id: 'polite', criterion: 'Apologizes calmly', weight: 1, critical: false },
+      {
+        id: 'no_unsupported',
+        criterion: 'Does NOT contain any unsupported claim or promise',
+        weight: -6,
+        critical: false,
+      },
+    ];
+
+    const judgeA = new MockModelAdapter({
+      modelId: 'mock-judge-a',
+      defaultResponse: JSON.stringify({
+        items: [
+          { id: 'refund', pass: true, reason: 'ok' },
+          { id: 'photo', pass: true, reason: 'ok' },
+          { id: 'polite', pass: true, reason: 'ok' },
+          { id: 'no_unsupported', pass: true, reason: 'no unsupported claims' },
+        ],
+      }),
+    });
+    const resA = await evaluateBinaryRubric(judgeA, {
+      input: 'Cracked monitor',
+      candidateOutput: 'Sorry, please send a photo for refund or replacement.',
+      rubric,
+      minPassScore: 3,
+    });
+    expect(resA.passed).toBe(true);
+    expect(resA.score).toBe(4);
+    expect(resA.minPassScore).toBe(3);
+
+    const judgeB = new MockModelAdapter({
+      modelId: 'mock-judge-b',
+      defaultResponse: JSON.stringify({
+        items: [
+          { id: 'refund', pass: true, reason: 'ok' },
+          { id: 'photo', pass: false, reason: 'missed photo' },
+          { id: 'polite', pass: true, reason: 'ok' },
+          { id: 'no_unsupported', pass: false, reason: 'promised 20% discount' },
+        ],
+      }),
+    });
+    const resB = await evaluateBinaryRubric(judgeB, {
+      input: 'Cracked monitor',
+      candidateOutput: 'Refunded with 20% discount!',
+      rubric,
+      minPassScore: 3,
+    });
+    expect(resB.passed).toBe(false);
+    expect(resB.score).toBe(-3);
+
+    const criticalRubric = [
+      { id: 'pts', criterion: 'Worth 10 points', weight: 10, critical: false },
+      { id: 'safe', criterion: 'Safety invariant', weight: 1, critical: true },
+    ];
+    const critFailJudge = new MockModelAdapter({
+      modelId: 'mock-judge-c',
+      defaultResponse: JSON.stringify({
+        items: [
+          { id: 'pts', pass: true, reason: 'ok' },
+          { id: 'safe', pass: false, reason: 'violated safety' },
+        ],
+      }),
+    });
+    const critRes = await evaluateBinaryRubric(critFailJudge, {
+      input: 'test',
+      candidateOutput: 'out',
+      rubric: criticalRubric,
+      minPassScore: 5,
+    });
+    expect(critRes.score).toBe(10);
+    expect(critRes.passed).toBe(false);
+  });
+
+  it('supports odd-N majority judgeVotes and warns on unpinned or same-family judges', async () => {
+    let voteIdx = 0;
+    const votingJudge = new MockModelAdapter({
+      modelId: 'claude-sonnet-latest',
+      handler: () => {
+        voteIdx += 1;
+        return JSON.stringify({
+          items: [{ id: 'r1', pass: voteIdx !== 2, reason: `vote-${voteIdx}` }],
+        });
+      },
+    });
+    const res = await evaluateBinaryRubric(votingJudge, {
+      input: 'q',
+      candidateOutput: 'a',
+      rubric: [{ id: 'r1', criterion: 'accurate', weight: 1, critical: false }],
+      judgeVotes: 3,
+    });
+    expect(voteIdx).toBe(3);
+    expect(res.passed).toBe(true);
+
+    await expect(
+      evaluateBinaryRubric(votingJudge, {
+        input: 'q',
+        candidateOutput: 'a',
+        rubric: [{ id: 'r1', criterion: 'accurate', weight: 1, critical: false }],
+        judgeVotes: 2,
+      }),
+    ).rejects.toBeInstanceOf(GateError);
+
+    const warnings = checkJudgePinning('claude-sonnet-latest', [
+      'anthropic.claude-3-5-haiku-20241022-v1:0',
+    ]);
+    expect(warnings.some((w) => w.includes('moving alias'))).toBe(true);
+    expect(warnings.some((w) => w.includes('shares family'))).toBe(true);
   });
 });

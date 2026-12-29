@@ -14,6 +14,7 @@ import type {
   DagTrace,
   FaultRule,
   LoopBreakReason,
+  SandboxHandle,
 } from './types.js';
 
 const DEFAULT_MAX_HOPS = 20;
@@ -154,8 +155,16 @@ async function runSingleTrial(
   }
 
   let currentNodeId: string | null | undefined = graph.entryNode;
+  let sandboxHandle: SandboxHandle | undefined;
+  let hasInFlightError = false;
+  let teardownError: unknown;
+  let hasTeardownError = false;
 
   try {
+    if (options.sandbox !== undefined) {
+      sandboxHandle = await options.sandbox.setup(trialIndex, currentInput);
+    }
+
     while (currentNodeId !== null && currentNodeId !== undefined) {
       const node = Object.hasOwn(graph.nodes, currentNodeId)
         ? graph.nodes[currentNodeId]
@@ -281,6 +290,7 @@ async function runSingleTrial(
           emitTrace: (event) => {
             events.push(event);
           },
+          ...(sandboxHandle !== undefined ? { sandbox: sandboxHandle } : {}),
         });
       } catch (err) {
         if (err instanceof GateError) {
@@ -357,8 +367,24 @@ async function runSingleTrial(
       currentInput = nodeResult.output;
       currentNodeId = nodeResult.nextNode;
     }
+  } catch (err) {
+    hasInFlightError = true;
+    throw err;
   } finally {
-    piiSession?.dispose();
+    try {
+      if (sandboxHandle !== undefined) {
+        await sandboxHandle.teardown();
+      }
+    } catch (err) {
+      hasTeardownError = true;
+      teardownError = err;
+    } finally {
+      piiSession?.dispose();
+    }
+  }
+
+  if (hasTeardownError && !hasInFlightError) {
+    throw teardownError;
   }
 
   return {

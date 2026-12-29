@@ -22,7 +22,7 @@ import {
   parseGoldenSet,
   summarizeEvalRun,
 } from '@gate/core';
-import { evaluateBinaryRubric } from './judge.js';
+import { checkJudgePinning, evaluateBinaryRubric } from './judge.js';
 import { type ParetoRow, computeParetoFrontier } from './pareto.js';
 
 export interface BenchmarkSummaryEntry {
@@ -35,6 +35,7 @@ export interface RunBenchmarkOptions {
   goldenSet: unknown;
   models: readonly ModelAdapter[];
   judge?: ModelAdapter | undefined;
+  judgeVotes?: number | undefined;
   trials?: number | undefined;
   baseline?: unknown;
   policy?: Partial<GatePolicy> | undefined;
@@ -49,6 +50,7 @@ export interface BenchmarkResult {
   paretoRows: ParetoRow[];
   summaries: BenchmarkSummaryEntry[];
   diff?: BaselineDiffResult | undefined;
+  warnings?: string[] | undefined;
   exitCode: GateExitCode;
 }
 
@@ -185,6 +187,27 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
     );
   }
 
+  if (
+    options.judgeVotes !== undefined &&
+    (!Number.isInteger(options.judgeVotes) ||
+      options.judgeVotes < 1 ||
+      options.judgeVotes % 2 === 0)
+  ) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `judgeVotes must be a positive odd integer, got ${String(options.judgeVotes)}`,
+    );
+  }
+
+  const warnings =
+    options.judge !== undefined
+      ? checkJudgePinning(
+          options.judge.modelId,
+          options.models.map((m) => m.modelId),
+        )
+      : [];
+
   const summaries: BenchmarkSummaryEntry[] = [];
 
   for (const model of options.models) {
@@ -212,6 +235,10 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
               model.provider,
               ...(options.forbiddenIdentityTokens ?? []),
             ],
+            ...(goldenCase.expected?.minPassScore !== undefined
+              ? { minPassScore: goldenCase.expected.minPassScore }
+              : {}),
+            ...(options.judgeVotes !== undefined ? { judgeVotes: options.judgeVotes } : {}),
           });
           if (!rubricResult.passed) {
             passed = false;
@@ -296,6 +323,7 @@ export async function runBenchmark(options: RunBenchmarkOptions): Promise<Benchm
     paretoRows,
     summaries,
     ...(diff !== undefined ? { diff } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
     exitCode,
   };
 }

@@ -10,8 +10,45 @@ export {
 } from './adapters/mock.js';
 export { OllamaAdapter, type OllamaAdapterOptions } from './adapters/ollama.js';
 export { OpenRouterAdapter, type OpenRouterAdapterOptions } from './adapters/openrouter.js';
+export {
+  computeBradleyTerryRatings,
+  formatArenaTable,
+  runPairwiseArena,
+  type ArenaRankingRow,
+  type BradleyTerryOptions,
+  type BradleyTerryResult,
+  type PairwiseArenaResult,
+  type PairwiseMatchRecord,
+  type RunPairwiseArenaOptions,
+} from './arena.js';
+export {
+  CalibrationCaseSchema,
+  CalibrationSetSchema,
+  evaluateJudgeCalibration,
+  formatCalibrationReport,
+  parseCalibrationSet,
+  type CalibrationCase,
+  type CalibrationMismatch,
+  type CalibrationPolicy,
+  type CalibrationSet,
+  type JudgeCalibrationResult,
+} from './calibration.js';
 export { runCli, type CliIo } from './cli.js';
 export {
+  assertReviewedCases,
+  draftGoldenCases,
+  importFailedTracesToGoldenSet,
+  type DraftGoldenCasesOptions,
+  type ImportFailedTracesOptions,
+} from './dataset.js';
+export {
+  importAgentDojo,
+  importJsonlBenchmark,
+  type ImportAgentDojoOptions,
+  type ImportJsonlBenchmarkOptions,
+} from './importers.js';
+export {
+  checkJudgePinning,
   comparePairwiseBlind,
   evaluateBinaryRubric,
   stripModelIdentity,
