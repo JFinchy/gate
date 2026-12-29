@@ -133,6 +133,142 @@ function validateArenaInputs(
   return indexById;
 }
 
+const MAX_REGULARIZATION = 1e12;
+
+function validateNumericOptions(
+  baseRating: number,
+  scale: number,
+  lambda: number,
+  maxIterations: number,
+  tolerance: number,
+  seed: number,
+  bootstrapSamples: number,
+): void {
+  if (!Number.isFinite(baseRating)) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid baseRating: expected finite number, got ${String(baseRating)}`,
+    );
+  }
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid scale: expected positive finite number, got ${String(scale)}`,
+    );
+  }
+  if (!Number.isFinite(lambda) || lambda <= 0 || lambda > MAX_REGULARIZATION) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid regularization parameter: expected finite number in (0, ${String(MAX_REGULARIZATION)}], got ${String(lambda)}`,
+    );
+  }
+  if (!Number.isInteger(maxIterations) || maxIterations < 1) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid maxIterations: expected positive integer, got ${String(maxIterations)}`,
+    );
+  }
+  if (!Number.isFinite(tolerance) || tolerance <= 0) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid tolerance: expected positive finite number, got ${String(tolerance)}`,
+    );
+  }
+  if (!Number.isInteger(seed)) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid seed: expected integer, got ${String(seed)}`,
+    );
+  }
+  if (!Number.isInteger(bootstrapSamples) || bootstrapSamples < 0) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid bootstrapSamples: expected non-negative integer, got ${String(bootstrapSamples)}`,
+    );
+  }
+}
+
+function logSumExpPair(a: number, b: number): number {
+  const m = a > b ? a : b;
+  return m + Math.log(Math.exp(a - m) + Math.exp(b - m));
+}
+
+function sigmoid(x: number): number {
+  if (x >= 0) {
+    const z = Math.exp(-x);
+    return 1 / (1 + z);
+  }
+  const z = Math.exp(x);
+  return z / (1 + z);
+}
+
+function solveLinearSystem(matrix: number[][], rhs: number[]): number[] | undefined {
+  const m = rhs.length;
+  const a: number[][] = matrix.map((row) => [...row]);
+  const b = [...rhs];
+
+  for (let col = 0; col < m; col += 1) {
+    let pivotRow = col;
+    let maxAbs = Math.abs(a[col]?.[col] ?? 0);
+    for (let r = col + 1; r < m; r += 1) {
+      const candidate = Math.abs(a[r]?.[col] ?? 0);
+      if (candidate > maxAbs) {
+        maxAbs = candidate;
+        pivotRow = r;
+      }
+    }
+    if (!Number.isFinite(maxAbs) || maxAbs < 1e-18) {
+      return undefined;
+    }
+    if (pivotRow !== col) {
+      const tmpRow = a[col];
+      a[col] = a[pivotRow] ?? [];
+      a[pivotRow] = tmpRow ?? [];
+      const tmpVal = b[col] ?? 0;
+      b[col] = b[pivotRow] ?? 0;
+      b[pivotRow] = tmpVal;
+    }
+
+    const diag = a[col]?.[col] ?? 0;
+    const pivotRowArr = a[col];
+    if (pivotRowArr === undefined) return undefined;
+
+    for (let r = col + 1; r < m; r += 1) {
+      const row = a[r];
+      if (row === undefined) return undefined;
+      const factor = (row[col] ?? 0) / diag;
+      if (factor === 0) continue;
+      for (let c = col; c < m; c += 1) {
+        row[c] = (row[c] ?? 0) - factor * (pivotRowArr[c] ?? 0);
+      }
+      b[r] = (b[r] ?? 0) - factor * (b[col] ?? 0);
+    }
+  }
+
+  const x = new Array<number>(m).fill(0);
+  for (let r = m - 1; r >= 0; r -= 1) {
+    const row = a[r];
+    if (row === undefined) return undefined;
+    let sum = b[r] ?? 0;
+    for (let c = r + 1; c < m; c += 1) {
+      sum -= (row[c] ?? 0) * (x[c] ?? 0);
+    }
+    const diag = row[r] ?? 0;
+    if (!Number.isFinite(diag) || Math.abs(diag) < 1e-18) {
+      return undefined;
+    }
+    x[r] = sum / diag;
+  }
+  return x;
+}
+
 function solveEloFromMatches(
   n: number,
   indexById: ReadonlyMap<string, number>,
@@ -167,50 +303,162 @@ function solveEloFromMatches(
   }
 
   const pairPrior = (2 * lambda) / (n - 1);
-  let strength = new Array<number>(n).fill(1);
+  const theta = new Array<number>(n).fill(0);
+
+  const objective = (t: readonly number[]): number => {
+    let val = 0;
+    for (let i = 0; i < n; i += 1) {
+      val += ((wins[i] ?? 0) + lambda) * (t[i] ?? 0);
+    }
+    for (let i = 0; i < n; i += 1) {
+      const rowI = games[i];
+      const ti = t[i] ?? 0;
+      for (let j = i + 1; j < n; j += 1) {
+        const total = (rowI?.[j] ?? 0) + pairPrior;
+        val -= total * logSumExpPair(ti, t[j] ?? 0);
+      }
+    }
+    return val;
+  };
+
+  let converged = false;
+  let lastMaxGrad = Number.POSITIVE_INFINITY;
 
   for (let iter = 0; iter < maxIterations; iter += 1) {
-    const next = new Array<number>(n).fill(1);
+    const grad = new Array<number>(n).fill(0);
+    const negHess: number[][] = Array.from({ length: n - 1 }, () =>
+      new Array<number>(n - 1).fill(0),
+    );
 
-    // Synchronous Jacobi MM update for strict order independence.
     for (let i = 0; i < n; i += 1) {
-      const si = strength[i] ?? 1;
+      grad[i] = (wins[i] ?? 0) + lambda;
+    }
+
+    for (let i = 0; i < n; i += 1) {
       const rowI = games[i];
-      let denom = 0;
-      for (let j = 0; j < n; j += 1) {
-        if (i === j) continue;
-        const sj = strength[j] ?? 1;
-        const gij = rowI?.[j] ?? 0;
-        denom += (gij + pairPrior) / (si + sj);
+      const ti = theta[i] ?? 0;
+      for (let j = i + 1; j < n; j += 1) {
+        const total = (rowI?.[j] ?? 0) + pairPrior;
+        const p = sigmoid(ti - (theta[j] ?? 0));
+        grad[i] = (grad[i] ?? 0) - total * p;
+        grad[j] = (grad[j] ?? 0) - total * (1 - p);
+        const w = total * p * (1 - p);
+        if (i < n - 1) {
+          const row = negHess[i];
+          if (row !== undefined) {
+            row[i] = (row[i] ?? 0) + w;
+          }
+        }
+        if (j < n - 1) {
+          const row = negHess[j];
+          if (row !== undefined) {
+            row[j] = (row[j] ?? 0) + w;
+          }
+        }
+        if (i < n - 1 && j < n - 1) {
+          const rowA = negHess[i];
+          const rowB = negHess[j];
+          if (rowA !== undefined && rowB !== undefined) {
+            rowA[j] = (rowA[j] ?? 0) - w;
+            rowB[i] = (rowB[i] ?? 0) - w;
+          }
+        }
       }
-      next[i] = denom > 0 ? ((wins[i] ?? 0) + lambda) / denom : 1;
     }
 
-    // Normalize geometric mean to 1 so mean Elo stays exactly baseRating.
-    let logSum = 0;
+    let maxGrad = 0;
     for (let i = 0; i < n; i += 1) {
-      logSum += Math.log(next[i] ?? 1);
-    }
-    const geoMean = Math.exp(logSum / n);
-
-    let maxRelDelta = 0;
-    for (let i = 0; i < n; i += 1) {
-      const normalized = (next[i] ?? 1) / geoMean;
-      const prev = strength[i] ?? 1;
-      const relDelta = Math.abs(normalized - prev) / Math.max(prev, 1e-12);
-      if (relDelta > maxRelDelta) {
-        maxRelDelta = relDelta;
+      const g = Math.abs(grad[i] ?? 0);
+      if (!Number.isFinite(g)) {
+        throw new GateError(
+          'GATE_INTERNAL',
+          EXIT_HARNESS_ERROR,
+          'Bradley-Terry solver encountered non-finite gradient',
+        );
       }
-      next[i] = normalized;
+      if (g > maxGrad) {
+        maxGrad = g;
+      }
     }
-
-    strength = next;
-    if (maxRelDelta < tolerance) {
+    lastMaxGrad = maxGrad;
+    if (maxGrad < tolerance) {
+      converged = true;
       break;
+    }
+
+    for (let i = 0; i < n - 1; i += 1) {
+      const row = negHess[i];
+      if (row !== undefined) {
+        row[i] = (row[i] ?? 0) + 1e-12;
+      }
+    }
+
+    const rhs = grad.slice(0, n - 1);
+    const deltaReduced = solveLinearSystem(negHess, rhs);
+    if (deltaReduced === undefined) {
+      throw new GateError(
+        'GATE_INTERNAL',
+        EXIT_HARNESS_ERROR,
+        'Bradley-Terry Newton system became singular',
+      );
+    }
+
+    const delta = [...deltaReduced, 0];
+    let dirDeriv = 0;
+    for (let i = 0; i < n; i += 1) {
+      dirDeriv += (grad[i] ?? 0) * (delta[i] ?? 0);
+    }
+
+    const currentObj = objective(theta);
+    let step = 1;
+    let accepted = false;
+    const candidate = new Array<number>(n).fill(0);
+
+    for (let ls = 0; ls < 40; ls += 1) {
+      for (let i = 0; i < n; i += 1) {
+        candidate[i] = (theta[i] ?? 0) + step * (delta[i] ?? 0);
+      }
+      const nextObj = objective(candidate);
+      if (Number.isFinite(nextObj) && nextObj >= currentObj + 1e-4 * step * dirDeriv) {
+        accepted = true;
+        break;
+      }
+      step *= 0.5;
+    }
+
+    if (!accepted) {
+      break;
+    }
+
+    let mean = 0;
+    for (let i = 0; i < n; i += 1) {
+      mean += candidate[i] ?? 0;
+    }
+    mean /= n;
+    for (let i = 0; i < n; i += 1) {
+      theta[i] = (candidate[i] ?? 0) - mean;
     }
   }
 
-  return strength.map((s) => baseRating + scale * Math.log10(s));
+  if (!converged && lastMaxGrad > Math.max(tolerance, 1e-6)) {
+    throw new GateError(
+      'GATE_INTERNAL',
+      EXIT_HARNESS_ERROR,
+      `Bradley-Terry solver failed to converge within ${String(maxIterations)} iterations (maxGrad=${lastMaxGrad.toExponential(2)})`,
+    );
+  }
+
+  return theta.map((t) => {
+    const elo = baseRating + scale * Math.LOG10E * t;
+    if (!Number.isFinite(elo)) {
+      throw new GateError(
+        'GATE_INTERNAL',
+        EXIT_HARNESS_ERROR,
+        'Bradley-Terry solver produced non-finite Elo rating',
+      );
+    }
+    return elo;
+  });
 }
 
 export function computeBradleyTerryRatings(
@@ -226,6 +474,15 @@ export function computeBradleyTerryRatings(
   const seed = options.seed ?? 42;
   const bootstrapSamples = options.bootstrapSamples ?? 200;
 
+  validateNumericOptions(
+    baseRating,
+    scale,
+    lambda,
+    maxIterations,
+    tolerance,
+    seed,
+    bootstrapSamples,
+  );
   const indexById = validateArenaInputs(modelIds, matches, lambda);
   const n = modelIds.length;
 

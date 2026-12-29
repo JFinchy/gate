@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_ASSERTION_FAILURE, EXIT_HARNESS_ERROR, EXIT_PASS } from '@gate/core';
+import { EXIT_ASSERTION_FAILURE, EXIT_HARNESS_ERROR, EXIT_PASS, GateError } from '@gate/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MockModelAdapter,
   evaluateJudgeCalibration,
   formatCalibrationReport,
+  parseCalibrationSet,
   runCli,
 } from '../src/index.js';
 
@@ -113,5 +114,36 @@ describe('@gate/bench judge-drift calibration', () => {
 
     const missingCode = await runCli(['calibrate', '--mock'], io);
     expect(missingCode).toBe(EXIT_HARNESS_ERROR);
+
+    const emptyAgreement = await runCli(
+      ['calibrate', '--calibration-set', calPath, '--mock', '--min-agreement', ''],
+      io,
+    );
+    expect(emptyAgreement).toBe(EXIT_HARNESS_ERROR);
+
+    const whitespaceKappa = await runCli(
+      ['calibrate', '--calibration-set', calPath, '--mock', '--min-kappa', '   '],
+      io,
+    );
+    expect(whitespaceKappa).toBe(EXIT_HARNESS_ERROR);
+
+    // Duplicate rubric item IDs inside a calibration case must be rejected
+    expect(() =>
+      parseCalibrationSet({
+        ...baseSet,
+        cases: [
+          {
+            id: 'dup-rubric',
+            input: 'x',
+            candidateOutput: 'y',
+            humanVerdict: true,
+            rubric: [
+              { id: 'r1', criterion: 'first', weight: 1, critical: true },
+              { id: 'r1', criterion: 'second', weight: -1, critical: false },
+            ],
+          },
+        ],
+      }),
+    ).toThrowError(GateError);
   });
 });

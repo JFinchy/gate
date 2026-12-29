@@ -29,6 +29,15 @@ function validateThresholds(
   if (thresholds === null || thresholds === undefined || typeof thresholds !== 'object') {
     return { valid: false, reason: 'Expected a thresholds object for toMeetRetrievalMetrics()' };
   }
+  if (
+    thresholds.k !== undefined &&
+    (typeof thresholds.k !== 'number' || !Number.isInteger(thresholds.k) || thresholds.k < 1)
+  ) {
+    return {
+      valid: false,
+      reason: `Threshold "k" must be a positive integer, got ${String(thresholds.k)}`,
+    };
+  }
   const definedKeys: (typeof METRIC_KEYS)[number][] = [];
   for (const key of METRIC_KEYS) {
     const val = thresholds[key];
@@ -69,6 +78,13 @@ export const gateRagMatchers = {
     let metrics: RetrievalMetrics;
     const parsedMetrics = RetrievalMetricsSchema.safeParse(received);
     if (parsedMetrics.success) {
+      if (thresholds.k !== undefined && parsedMetrics.data.k !== thresholds.k) {
+        return {
+          pass: Boolean(this?.isNot),
+          message: () =>
+            `Retrieval metrics k mismatch: received k=${String(parsedMetrics.data.k)}, expected k=${String(thresholds.k)}`,
+        };
+      }
       metrics = parsedMetrics.data;
     } else {
       const parsedCase = RetrievalCaseSchema.safeParse(received);
@@ -96,6 +112,12 @@ export const gateRagMatchers = {
         continue;
       }
       const actual = metrics[key];
+      if (!Number.isFinite(actual)) {
+        return {
+          pass: Boolean(this?.isNot),
+          message: () => `Retrieval metric "${key}" is not finite: ${String(actual)}`,
+        };
+      }
       if (actual + FLOAT_EPSILON < minVal) {
         failures.push(`${key}: ${actual.toFixed(3)} < min ${minVal.toFixed(3)}`);
       }

@@ -231,4 +231,15 @@ describe('@gate/bench dataset lab (S8.1)', () => {
     expect(blockedCode).toBe(EXIT_ASSERTION_FAILURE);
     expect(errLines.join('\n')).toContain('GATE_POLICY_VIOLATION');
   });
+
+  it('does not collide distinct failed traces with own __proto__ keys during dedup', () => {
+    const jsonl = [
+      '{"id":"t1","passed":false,"input":{"__proto__":{"a":1},"x":1}}',
+      '{"id":"t2","passed":false,"input":{"__proto__":{"b":2},"x":1}}',
+      '{"id":"t3","passed":false,"input":{"x":1}}',
+    ].join('\n');
+
+    const suite = importFailedTracesToGoldenSet(jsonl, { suiteName: 'proto-dedup' });
+    expect(suite.cases.map((c) => c.id)).toEqual(['t1', 't2', 't3']);
+  });
 });

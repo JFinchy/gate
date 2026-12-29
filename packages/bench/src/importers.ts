@@ -91,7 +91,7 @@ export function importJsonlBenchmark(
   const rows = parseJsonlRecords(jsonlText);
 
   const cases: GoldenCase[] = rows.map(({ line, record }, index) => {
-    const rawInput = record[inputField];
+    const rawInput = Object.hasOwn(record, inputField) ? record[inputField] : undefined;
     if (rawInput === undefined) {
       throw new GateError(
         'GATE_SCHEMA_INVALID',
@@ -101,7 +101,7 @@ export function importJsonlBenchmark(
       );
     }
 
-    const rawId = record[idField];
+    const rawId = Object.hasOwn(record, idField) ? record[idField] : undefined;
     const id =
       typeof rawId === 'string' && rawId.trim().length > 0
         ? rawId.trim()
@@ -110,7 +110,9 @@ export function importJsonlBenchmark(
           : `case-${String(index + 1)}`;
 
     const rowTags =
-      record.tags !== undefined ? StringArraySchema.safeParse(record.tags) : undefined;
+      Object.hasOwn(record, 'tags') && record.tags !== undefined
+        ? StringArraySchema.safeParse(record.tags)
+        : undefined;
     if (rowTags !== undefined && !rowTags.success) {
       throw new GateError(
         'GATE_SCHEMA_INVALID',

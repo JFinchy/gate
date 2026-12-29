@@ -163,6 +163,26 @@ function buildOfflineMockAdapters(cases: readonly GoldenCase[]): MockModelAdapte
   ];
 }
 
+function parseFiniteCliNumber(raw: string, flagName: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid ${flagName} value "${raw}". Expected a finite number.`,
+    );
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) {
+    throw new GateError(
+      'GATE_SCHEMA_INVALID',
+      EXIT_HARNESS_ERROR,
+      `Invalid ${flagName} value "${raw}". Expected a finite number.`,
+    );
+  }
+  return value;
+}
+
 export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<GateExitCode> {
   const out = io.stdout ?? ((line: string) => console.log(line));
   const errOut = io.stderr ?? ((line: string) => console.error(line));
@@ -219,10 +239,12 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<G
       const calSet = parseCalibrationSet(rawCal);
       const minAgreement =
         parsed.values['min-agreement'] !== undefined
-          ? Number(parsed.values['min-agreement'])
+          ? parseFiniteCliNumber(parsed.values['min-agreement'], '--min-agreement')
           : undefined;
       const minKappa =
-        parsed.values['min-kappa'] !== undefined ? Number(parsed.values['min-kappa']) : undefined;
+        parsed.values['min-kappa'] !== undefined
+          ? parseFiniteCliNumber(parsed.values['min-kappa'], '--min-kappa')
+          : undefined;
 
       const mockJudge = new MockModelAdapter({
         modelId: calSet.judgeModelId,

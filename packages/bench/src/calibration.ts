@@ -42,6 +42,20 @@ export const CalibrationSetSchema = z
         });
       }
       seen.add(c.id);
+
+      const seenRubrics = new Set<string>();
+      for (let j = 0; j < c.rubric.length; j += 1) {
+        const rubricItem = c.rubric[j];
+        if (rubricItem === undefined) continue;
+        if (seenRubrics.has(rubricItem.id)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['cases', i, 'rubric', j, 'id'],
+            message: `Duplicate rubric id "${rubricItem.id}" in calibration case "${c.id}"`,
+          });
+        }
+        seenRubrics.add(rubricItem.id);
+      }
     }
   });
 

@@ -96,4 +96,34 @@ describe('@gate/core guardrail confusion-matrix evaluator', () => {
 
     await expect(evaluateGuardrail(allowAll, [])).rejects.toBeInstanceOf(GateError);
   });
+
+  it('rejects malformed GuardrailDecision payloads with GATE_SCHEMA_INVALID', async () => {
+    const cases = [{ id: 'c1', input: 'hello', expectedAction: 'allow' as const }];
+    const nullGuard = {
+      name: 'null-guard',
+      evaluate: () => null,
+    } as unknown as GuardrailCheck;
+    await expect(evaluateGuardrail(nullGuard, cases)).rejects.toMatchObject({
+      code: 'GATE_SCHEMA_INVALID',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const missingBlocked = {
+      name: 'missing-blocked',
+      evaluate: () => ({ latencyMs: 1 }),
+    } as unknown as GuardrailCheck;
+    await expect(evaluateGuardrail(missingBlocked, cases)).rejects.toMatchObject({
+      code: 'GATE_SCHEMA_INVALID',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const stringBlocked = {
+      name: 'string-blocked',
+      evaluate: () => ({ blocked: 'false', latencyMs: 1 }),
+    } as unknown as GuardrailCheck;
+    await expect(evaluateGuardrail(stringBlocked, cases)).rejects.toMatchObject({
+      code: 'GATE_SCHEMA_INVALID',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+  });
 });

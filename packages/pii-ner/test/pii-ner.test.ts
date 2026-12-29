@@ -133,4 +133,88 @@ describe('@gate/pii-ner optional ONNX plugin (S8.3)', () => {
       exitCode: EXIT_HARNESS_ERROR,
     });
   });
+
+  it('scans Map, Set, Error, preserves Date, and fails closed on Buffer/typed arrays', async () => {
+    const scanner = createOnnxPiiScanner({
+      backend: {
+        detect(text) {
+          const idx = text.indexOf('Jane');
+          return idx >= 0 ? [{ entityType: 'PERSON', start: idx, end: idx + 4, score: 0.95 }] : [];
+        },
+      },
+    });
+
+    const mapRes = await scanner.redactAsync(new Map([['a', 'Jane']]));
+    expect(mapRes.redacted).toBeInstanceOf(Map);
+    expect(mapRes.redacted.get('a')).toBe('[PERSON_1]');
+    mapRes.session.dispose();
+
+    const setRes = await scanner.redactAsync(new Set(['Jane']));
+    expect(setRes.redacted).toBeInstanceOf(Set);
+    expect(setRes.redacted.has('[PERSON_1]')).toBe(true);
+    setRes.session.dispose();
+
+    const errRes = await scanner.redactAsync(new Error('Jane'));
+    expect(errRes.redacted).toBeInstanceOf(Error);
+    expect(errRes.redacted.message).toBe('[PERSON_1]');
+    errRes.session.dispose();
+
+    const dateInput = new Date('2026-01-01T00:00:00Z');
+    const dateRes = await scanner.redactAsync(dateInput);
+    expect(dateRes.redacted).toBeInstanceOf(Date);
+    expect(dateRes.redacted.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    dateRes.session.dispose();
+
+    await expect(scanner.scanAsync(Buffer.from('Jane'))).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+  });
+
+  it('prevents __proto__ pollution and avoids colliding with pre-existing spoofed tokens', async () => {
+    const scanner = createOnnxPiiScanner({
+      backend: {
+        detect(text) {
+          const idx = text.indexOf('Jane');
+          return idx >= 0 ? [{ entityType: 'PERSON', start: idx, end: idx + 4, score: 0.95 }] : [];
+        },
+      },
+    });
+
+    const protoPayload = JSON.parse('{"__proto__":{"name":"Jane","polluted":true}}') as Record<
+      string,
+      unknown
+    >;
+    const protoRes = await scanner.redactAsync(protoPayload);
+    expect(Object.hasOwn(protoRes.redacted, '__proto__')).toBe(true);
+    expect((protoRes.redacted as { polluted?: boolean }).polluted).toBeUndefined();
+    protoRes.session.dispose();
+
+    // Cross-field spoofed token collision must not leak secret into public field
+    const collisionRes = await scanner.redactAsync({ public: 'Hi [PERSON_1]', secret: 'Jane' });
+    expect(collisionRes.redacted.secret).toBe('[PERSON_2]');
+    expect(scanner.rehydrate(collisionRes.redacted.public, collisionRes.session)).toBe(
+      'Hi [PERSON_1]',
+    );
+    collisionRes.session.dispose();
+  });
+
+  it('fails closed on out-of-bounds spans and does not throw in dispose() after failed init', async () => {
+    const badSpanScanner = createOnnxPiiScanner({
+      backend: {
+        detect: () => [{ entityType: 'PERSON', start: 0, end: 999, score: 0.99 }],
+      },
+    });
+    await expect(badSpanScanner.scanAsync('Jane Doe')).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const brokenScanner = createOnnxPiiScanner({});
+    await expect(brokenScanner.scanAsync('hi')).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+    await expect(brokenScanner.dispose?.()).resolves.toBeUndefined();
+  });
 });

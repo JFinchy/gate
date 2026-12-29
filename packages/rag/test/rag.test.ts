@@ -147,4 +147,63 @@ describe('@gate/rag retrieval metrics, rubrics & Vitest matcher', () => {
     expect(() => computeHallucinationRate(1.2)).toThrowError(GateError);
     expect(() => computeHallucinationRate(Number.NaN)).toThrowError(GateError);
   });
+
+  it('prevents ndcgAtK overflow, rejects unreferenced positive grades, and checks k mismatch', () => {
+    const hugeGrade = computeRetrievalMetrics(
+      {
+        id: 'overflow',
+        query: 'huge grade',
+        retrievedIds: ['d1'],
+        relevantIds: ['d1'],
+        relevanceGrades: { d1: 1024 },
+      },
+      1,
+    );
+    expect(Number.isFinite(hugeGrade.ndcgAtK)).toBe(true);
+    expect(hugeGrade.ndcgAtK).toBe(1);
+
+    expect(() =>
+      computeRetrievalMetrics(
+        {
+          id: 'mismatch',
+          query: 'q',
+          retrievedIds: ['d2'],
+          relevantIds: ['d1'],
+          relevanceGrades: { d1: 1, d2: 5 },
+        },
+        1,
+      ),
+    ).toThrowError(GateError);
+
+    expect(() =>
+      computeRetrievalMetrics(
+        {
+          id: 'empty-rel-graded',
+          query: 'q',
+          retrievedIds: ['d1'],
+          relevantIds: [],
+          relevanceGrades: { d1: 3 },
+        },
+        1,
+      ),
+    ).toThrowError(GateError);
+
+    const kMismatch = gateRagMatchers.toMeetRetrievalMetrics.call({ isNot: false }, hugeGrade, {
+      k: 5,
+      ndcgAtK: 0.9,
+    });
+    expect(kMismatch.pass).toBe(false);
+
+    const kMismatchNot = gateRagMatchers.toMeetRetrievalMetrics.call({ isNot: true }, hugeGrade, {
+      k: 5,
+      ndcgAtK: 0.9,
+    });
+    expect(kMismatchNot.pass).toBe(true);
+
+    const nanK = gateRagMatchers.toMeetRetrievalMetrics.call({ isNot: true }, hugeGrade, {
+      k: Number.NaN,
+      ndcgAtK: 0.9,
+    });
+    expect(nanK.pass).toBe(true);
+  });
 });

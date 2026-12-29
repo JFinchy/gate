@@ -26,6 +26,7 @@ const MODEL_REPO_DOC = 'arsentev-ai/piiranha-alternative-detect-personal-informa
 interface InternalSessionState {
   readonly tokens: Map<string, string>;
   readonly nextByType: Map<string, number>;
+  readonly reservedTokens: Set<string>;
   disposed: boolean;
 }
 
@@ -35,6 +36,7 @@ function createSession(): { session: PiiSession; state: InternalSessionState } {
   const state: InternalSessionState = {
     tokens: new Map(),
     nextByType: new Map(),
+    reservedTokens: new Set(),
     disposed: false,
   };
   const sessionId = randomUUID();
@@ -46,6 +48,7 @@ function createSession(): { session: PiiSession; state: InternalSessionState } {
     dispose(): void {
       state.tokens.clear();
       state.nextByType.clear();
+      state.reservedTokens.clear();
       state.disposed = true;
     },
   };
@@ -74,23 +77,49 @@ function normalizeEntityType(raw: string): string {
   return cleaned.length > 0 ? cleaned : 'PII';
 }
 
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function defineOwnDataProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function selectNonOverlappingSpansDesc(
   spans: readonly NerEntitySpan[],
   textLength: number,
   threshold: number,
 ): NerEntitySpan[] {
-  const valid = spans.filter(
-    (s) =>
-      Number.isFinite(s.score) &&
-      s.score >= threshold &&
-      Number.isInteger(s.start) &&
-      Number.isInteger(s.end) &&
-      s.start >= 0 &&
-      s.end > s.start &&
-      s.end <= textLength,
-  );
+  const aboveThreshold: NerEntitySpan[] = [];
+  for (const s of spans) {
+    if (
+      !Number.isFinite(s.score) ||
+      s.score < 0 ||
+      s.score > 1 ||
+      !Number.isInteger(s.start) ||
+      !Number.isInteger(s.end) ||
+      s.start < 0 ||
+      s.end <= s.start ||
+      s.end > textLength
+    ) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `Invalid or out-of-bounds NER span (start=${String(s.start)}, end=${String(s.end)}, score=${String(s.score)}, textLength=${String(textLength)}).`,
+      );
+    }
+    if (s.score >= threshold) {
+      aboveThreshold.push(s);
+    }
+  }
 
-  valid.sort((a, b) => {
+  aboveThreshold.sort((a, b) => {
     if (b.score !== a.score) {
       return b.score - a.score;
     }
@@ -102,7 +131,7 @@ function selectNonOverlappingSpansDesc(
   });
 
   const kept: NerEntitySpan[] = [];
-  for (const candidate of valid) {
+  for (const candidate of aboveThreshold) {
     const overlaps = kept.some((existing) => {
       return candidate.start < existing.end && candidate.end > existing.start;
     });
@@ -114,6 +143,18 @@ function selectNonOverlappingSpansDesc(
   // Sort right-to-left so slicing preserves earlier offsets.
   kept.sort((a, b) => b.start - a.start);
   return kept;
+}
+
+function allocateToken(entityType: string, state: InternalSessionState): string {
+  let nextCount = state.nextByType.get(entityType) ?? 0;
+  let token = '';
+  do {
+    nextCount += 1;
+    token = `[${entityType}_${String(nextCount)}]`;
+  } while (state.reservedTokens.has(token) || state.tokens.has(token));
+  state.nextByType.set(entityType, nextCount);
+  state.reservedTokens.add(token);
+  return token;
 }
 
 function applyRedactionSpans(
@@ -132,9 +173,7 @@ function applyRedactionSpans(
   let output = text;
   for (const span of selected) {
     const entityType = normalizeEntityType(span.entityType);
-    const nextCount = (state.nextByType.get(entityType) ?? 0) + 1;
-    state.nextByType.set(entityType, nextCount);
-    const token = `[${entityType}_${String(nextCount)}]`;
+    const token = allocateToken(entityType, state);
     const original = output.slice(span.start, span.end);
     state.tokens.set(token, original);
     output = `${output.slice(0, span.start)}${token}${output.slice(span.end)}`;
@@ -184,6 +223,105 @@ function assertDepthAndCycle(
   }
 }
 
+function reserveTokensInString(text: string, reserved: Set<string>): void {
+  const matches = text.match(TOKEN_REGEX);
+  if (matches !== null) {
+    for (const token of matches) {
+      reserved.add(token);
+    }
+  }
+}
+
+function collectReservedTokens(
+  value: unknown,
+  path: string,
+  depth: number,
+  ancestors: WeakSet<object>,
+  reserved: Set<string>,
+): void {
+  if (typeof value === 'string') {
+    reserveTokensInString(value, reserved);
+    return;
+  }
+  if (value === null || typeof value !== 'object') {
+    return;
+  }
+  if (value instanceof Date || value instanceof RegExp || value instanceof URL) {
+    if (value instanceof URL) {
+      reserveTokensInString(value.href, reserved);
+    }
+    return;
+  }
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_HARNESS_ERROR,
+      `PII NER scanner does not support binary buffer/typed-array payloads at path "${path}".`,
+    );
+  }
+
+  assertDepthAndCycle(value, depth, ancestors, path);
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        collectReservedTokens(value[i], `${path}[${String(i)}]`, depth + 1, ancestors, reserved);
+      }
+      return;
+    }
+    if (value instanceof Map) {
+      let i = 0;
+      for (const [k, v] of value.entries()) {
+        collectReservedTokens(k, `${path}.[mapKey:${String(i)}]`, depth + 1, ancestors, reserved);
+        collectReservedTokens(v, `${path}.[mapVal:${String(i)}]`, depth + 1, ancestors, reserved);
+        i += 1;
+      }
+      return;
+    }
+    if (value instanceof Set) {
+      let i = 0;
+      for (const item of value.values()) {
+        collectReservedTokens(item, `${path}[${String(i)}]`, depth + 1, ancestors, reserved);
+        i += 1;
+      }
+      return;
+    }
+    if (value instanceof Error) {
+      reserveTokensInString(value.message, reserved);
+      if (typeof value.stack === 'string') {
+        reserveTokensInString(value.stack, reserved);
+      }
+      if ('cause' in value && value.cause !== undefined) {
+        collectReservedTokens(value.cause, `${path}.cause`, depth + 1, ancestors, reserved);
+      }
+      for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+        reserveTokensInString(key, reserved);
+        collectReservedTokens(entry, `${path}.${key}`, depth + 1, ancestors, reserved);
+      }
+      return;
+    }
+    if (!isPlainObject(value)) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `PII NER scanner does not support non-plain object instances at path "${path}".`,
+      );
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      reserveTokensInString(key, reserved);
+      collectReservedTokens(
+        entry,
+        path === '$' ? `$.${key}` : `${path}.${key}`,
+        depth + 1,
+        ancestors,
+        reserved,
+      );
+    }
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 async function loadDefaultOnnxBackend(
   modelPath: string | undefined,
 ): Promise<AsyncNerModelBackend> {
@@ -207,9 +345,10 @@ async function loadDefaultOnnxBackend(
     );
   }
 
+  const ortModule = 'onnxruntime-node';
   let ort: unknown;
   try {
-    ort = await import('onnxruntime-node');
+    ort = await import(ortModule);
   } catch (err) {
     throw new GateError(
       'GATE_PII_FAIL_CLOSED',
@@ -223,10 +362,7 @@ async function loadDefaultOnnxBackend(
   const inferenceSession = (
     ort as {
       InferenceSession?: {
-        create?: (path: string) => Promise<{
-          run: (feeds: Record<string, unknown>) => Promise<Record<string, unknown>>;
-          release?: () => Promise<void>;
-        }>;
+        create?: (path: string) => Promise<unknown>;
       };
     }
   ).InferenceSession;
@@ -239,19 +375,12 @@ async function loadDefaultOnnxBackend(
     );
   }
 
-  const session = await inferenceSession.create(modelPath);
-  return {
-    async detect(): Promise<NerEntitySpan[]> {
-      throw new GateError(
-        'GATE_PII_FAIL_CLOSED',
-        EXIT_HARNESS_ERROR,
-        `Default onnxruntime-node tokenizer adapter for ${MODEL_REPO_DOC} requires an explicit tokenizer-backed AsyncNerModelBackend.`,
-      );
-    },
-    async dispose(): Promise<void> {
-      await session.release?.();
-    },
-  };
+  // Fail closed before allocating a native session until a tokenizer-backed adapter is wired.
+  throw new GateError(
+    'GATE_PII_FAIL_CLOSED',
+    EXIT_HARNESS_ERROR,
+    `Default onnxruntime-node tokenizer adapter for ${MODEL_REPO_DOC} requires an explicit tokenizer-backed AsyncNerModelBackend.`,
+  );
 }
 
 export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}): AsyncPiiScanner {
@@ -261,7 +390,13 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
 
   const getBackend = async (): Promise<AsyncNerModelBackend> => {
     if (backendPromise === undefined) {
-      backendPromise = loadDefaultOnnxBackend(options.modelPath);
+      const pending = loadDefaultOnnxBackend(options.modelPath);
+      backendPromise = pending;
+      pending.catch(() => {
+        if (backendPromise === pending) {
+          backendPromise = undefined;
+        }
+      });
     }
     return backendPromise;
   };
@@ -281,6 +416,24 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
     }
     if (value === null || typeof value !== 'object') {
       return value;
+    }
+    if (value instanceof Date) {
+      return new Date(value.getTime());
+    }
+    if (value instanceof RegExp) {
+      return new RegExp(value.source, value.flags);
+    }
+    if (value instanceof URL) {
+      const spans = await backend.detect(value.href);
+      const redactedHref = applyRedactionSpans(value.href, spans, path, threshold, state, findings);
+      return redactedHref === value.href ? new URL(value.href) : redactedHref;
+    }
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `PII NER scanner does not support binary buffer/typed-array payloads at path "${path}".`,
+      );
     }
 
     assertDepthAndCycle(value, depth, ancestors, path);
@@ -304,11 +457,135 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
         return result;
       }
 
+      if (value instanceof Map) {
+        const out = new Map<unknown, unknown>();
+        let i = 0;
+        for (const [k, v] of value.entries()) {
+          const rk = await walkRedactAsync(
+            k,
+            `${path}.[mapKey:${String(i)}]`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          const rv = await walkRedactAsync(
+            v,
+            `${path}.[mapVal:${String(i)}]`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          out.set(rk, rv);
+          i += 1;
+        }
+        return out;
+      }
+
+      if (value instanceof Set) {
+        const out = new Set<unknown>();
+        let i = 0;
+        for (const item of value.values()) {
+          out.add(
+            await walkRedactAsync(
+              item,
+              `${path}[${String(i)}]`,
+              depth + 1,
+              ancestors,
+              backend,
+              state,
+              findings,
+            ),
+          );
+          i += 1;
+        }
+        return out;
+      }
+
+      if (value instanceof Error) {
+        const msgSpans = await backend.detect(value.message);
+        const redactedMsg = applyRedactionSpans(
+          value.message,
+          msgSpans,
+          `${path}.message`,
+          threshold,
+          state,
+          findings,
+        );
+        const outErr = new Error(redactedMsg);
+        outErr.name = value.name;
+        if (typeof value.stack === 'string') {
+          const stackSpans = await backend.detect(value.stack);
+          outErr.stack = applyRedactionSpans(
+            value.stack,
+            stackSpans,
+            `${path}.stack`,
+            threshold,
+            state,
+            findings,
+          );
+        }
+        if ('cause' in value && value.cause !== undefined) {
+          outErr.cause = await walkRedactAsync(
+            value.cause,
+            `${path}.cause`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+        }
+        const outRecord = outErr as unknown as Record<string, unknown>;
+        for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+          const keySpans = await backend.detect(key);
+          const redactedKey = applyRedactionSpans(
+            key,
+            keySpans,
+            `${path}.[key]`,
+            threshold,
+            state,
+            findings,
+          );
+          const redactedVal = await walkRedactAsync(
+            entry,
+            `${path}.${redactedKey}`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, redactedKey, redactedVal);
+        }
+        return outErr;
+      }
+
+      if (!isPlainObject(value)) {
+        throw new GateError(
+          'GATE_PII_FAIL_CLOSED',
+          EXIT_HARNESS_ERROR,
+          `PII NER scanner does not support non-plain object instances at path "${path}".`,
+        );
+      }
+
       const record = value as Record<string, unknown>;
       const out: Record<string, unknown> = {};
       for (const [key, entry] of Object.entries(record)) {
-        const nextPath = path === '$' ? `$.${key}` : `${path}.${key}`;
-        out[key] = await walkRedactAsync(
+        const keySpans = await backend.detect(key);
+        const redactedKey = applyRedactionSpans(
+          key,
+          keySpans,
+          `${path}.[key]`,
+          threshold,
+          state,
+          findings,
+        );
+        const nextPath = path === '$' ? `$.${redactedKey}` : `${path}.${redactedKey}`;
+        const redactedVal = await walkRedactAsync(
           entry,
           nextPath,
           depth + 1,
@@ -317,6 +594,7 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
           state,
           findings,
         );
+        defineOwnDataProperty(out, redactedKey, redactedVal);
       }
       return out;
     } finally {
@@ -329,6 +607,7 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
     const { session, state } = createSession();
     const findings: PiiFinding[] = [];
     try {
+      collectReservedTokens(payload, '$', 0, new WeakSet<object>(), state.reservedTokens);
       const redacted = await walkRedactAsync(
         payload,
         '$',
@@ -379,8 +658,15 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
     rehydrate: rehydrateText,
     asGuardrailCheck,
     async dispose(): Promise<void> {
-      if (backendPromise !== undefined) {
-        const backend = await backendPromise;
+      const pending = backendPromise;
+      backendPromise = undefined;
+      if (pending !== undefined) {
+        let backend: AsyncNerModelBackend;
+        try {
+          backend = await pending;
+        } catch {
+          return;
+        }
         await backend.dispose?.();
       }
     },
@@ -406,6 +692,24 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
     if (value === null || typeof value !== 'object') {
       return value;
     }
+    if (value instanceof Date) {
+      return new Date(value.getTime());
+    }
+    if (value instanceof RegExp) {
+      return new RegExp(value.source, value.flags);
+    }
+    if (value instanceof URL) {
+      const spans = backend.detect(value.href);
+      const redactedHref = applyRedactionSpans(value.href, spans, path, threshold, state, findings);
+      return redactedHref === value.href ? new URL(value.href) : redactedHref;
+    }
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      throw new GateError(
+        'GATE_PII_FAIL_CLOSED',
+        EXIT_HARNESS_ERROR,
+        `PII NER scanner does not support binary buffer/typed-array payloads at path "${path}".`,
+      );
+    }
 
     assertDepthAndCycle(value, depth, ancestors, path);
     ancestors.add(value);
@@ -416,11 +720,124 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
         );
       }
 
+      if (value instanceof Map) {
+        const out = new Map<unknown, unknown>();
+        let i = 0;
+        for (const [k, v] of value.entries()) {
+          const rk = walkRedactSync(
+            k,
+            `${path}.[mapKey:${String(i)}]`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          const rv = walkRedactSync(
+            v,
+            `${path}.[mapVal:${String(i)}]`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          out.set(rk, rv);
+          i += 1;
+        }
+        return out;
+      }
+
+      if (value instanceof Set) {
+        const out = new Set<unknown>();
+        let i = 0;
+        for (const item of value.values()) {
+          out.add(
+            walkRedactSync(item, `${path}[${String(i)}]`, depth + 1, ancestors, state, findings),
+          );
+          i += 1;
+        }
+        return out;
+      }
+
+      if (value instanceof Error) {
+        const msgSpans = backend.detect(value.message);
+        const redactedMsg = applyRedactionSpans(
+          value.message,
+          msgSpans,
+          `${path}.message`,
+          threshold,
+          state,
+          findings,
+        );
+        const outErr = new Error(redactedMsg);
+        outErr.name = value.name;
+        if (typeof value.stack === 'string') {
+          const stackSpans = backend.detect(value.stack);
+          outErr.stack = applyRedactionSpans(
+            value.stack,
+            stackSpans,
+            `${path}.stack`,
+            threshold,
+            state,
+            findings,
+          );
+        }
+        if ('cause' in value && value.cause !== undefined) {
+          outErr.cause = walkRedactSync(
+            value.cause,
+            `${path}.cause`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+        }
+        const outRecord = outErr as unknown as Record<string, unknown>;
+        for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+          const keySpans = backend.detect(key);
+          const redactedKey = applyRedactionSpans(
+            key,
+            keySpans,
+            `${path}.[key]`,
+            threshold,
+            state,
+            findings,
+          );
+          const redactedVal = walkRedactSync(
+            entry,
+            `${path}.${redactedKey}`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, redactedKey, redactedVal);
+        }
+        return outErr;
+      }
+
+      if (!isPlainObject(value)) {
+        throw new GateError(
+          'GATE_PII_FAIL_CLOSED',
+          EXIT_HARNESS_ERROR,
+          `PII NER scanner does not support non-plain object instances at path "${path}".`,
+        );
+      }
+
       const record = value as Record<string, unknown>;
       const out: Record<string, unknown> = {};
       for (const [key, entry] of Object.entries(record)) {
-        const nextPath = path === '$' ? `$.${key}` : `${path}.${key}`;
-        out[key] = walkRedactSync(entry, nextPath, depth + 1, ancestors, state, findings);
+        const keySpans = backend.detect(key);
+        const redactedKey = applyRedactionSpans(
+          key,
+          keySpans,
+          `${path}.[key]`,
+          threshold,
+          state,
+          findings,
+        );
+        const nextPath = path === '$' ? `$.${redactedKey}` : `${path}.${redactedKey}`;
+        const redactedVal = walkRedactSync(entry, nextPath, depth + 1, ancestors, state, findings);
+        defineOwnDataProperty(out, redactedKey, redactedVal);
       }
       return out;
     } finally {
@@ -432,6 +849,7 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
     const { session, state } = createSession();
     const findings: PiiFinding[] = [];
     try {
+      collectReservedTokens(payload, '$', 0, new WeakSet<object>(), state.reservedTokens);
       const redacted = walkRedactSync(payload, '$', 0, new WeakSet<object>(), state, findings);
       return {
         redacted: redacted as T,

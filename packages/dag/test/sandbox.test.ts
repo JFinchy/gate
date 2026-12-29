@@ -144,4 +144,29 @@ describe('@gate/dag SandboxHook lifecycle (S8.2)', () => {
     ).rejects.toThrow('setup failed');
     expect(dispose).toHaveBeenCalledTimes(2);
   });
+
+  it('produces distinct argsHash for tool args differing only by own __proto__ key', async () => {
+    const graph: DagGraph = {
+      name: 'proto-hash',
+      entryNode: 'start',
+      tools: {
+        echo: () => ({ ok: true }),
+      },
+      nodes: {
+        start: {
+          id: 'start',
+          async run(ctx) {
+            await ctx.callTool('echo', JSON.parse('{"__proto__":{"role":"user"}}'));
+            await ctx.callTool('echo', JSON.parse('{"__proto__":{"role":"admin"}}'));
+            return { output: 'done', nextNode: null };
+          },
+        },
+      },
+    };
+
+    const trace = await runDag(graph, { input: {} });
+    const toolCalls = trace.events.filter((e) => e.type === 'tool_call');
+    expect(toolCalls).toHaveLength(2);
+    expect(toolCalls[0]?.argsHash).not.toBe(toolCalls[1]?.argsHash);
+  });
 });

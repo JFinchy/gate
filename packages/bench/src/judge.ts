@@ -288,7 +288,28 @@ export async function evaluateBinaryRubric(
   assertValidJudgeOptions(params.minPassScore, judgeVotes);
 
   if (params.rubric.length === 0) {
+    if (params.minPassScore !== undefined) {
+      return {
+        passed: FLOAT_EPSILON >= params.minPassScore,
+        itemResults: [],
+        score: 0,
+        minPassScore: params.minPassScore,
+      };
+    }
     return { passed: true, itemResults: [] };
+  }
+
+  const seenRubricIds = new Set<string>();
+  for (const item of params.rubric) {
+    if (seenRubricIds.has(item.id)) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Duplicate rubric item id "${item.id}" in evaluateBinaryRubric`,
+        { rubricId: item.id },
+      );
+    }
+    seenRubricIds.add(item.id);
   }
 
   const sanitizedInput = stripModelIdentity(
