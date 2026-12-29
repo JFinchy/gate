@@ -287,14 +287,23 @@ function collectReservedTokens(
       return;
     }
     if (value instanceof Error) {
+      if (typeof value.name === 'string') {
+        reserveTokensInString(value.name, reserved);
+      }
       reserveTokensInString(value.message, reserved);
       if (typeof value.stack === 'string') {
         reserveTokensInString(value.stack, reserved);
+      }
+      if (value instanceof AggregateError) {
+        collectReservedTokens(value.errors, `${path}.errors`, depth + 1, ancestors, reserved);
       }
       if ('cause' in value && value.cause !== undefined) {
         collectReservedTokens(value.cause, `${path}.cause`, depth + 1, ancestors, reserved);
       }
       for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+        if (key === 'name') {
+          continue;
+        }
         reserveTokensInString(key, reserved);
         collectReservedTokens(entry, `${path}.${key}`, depth + 1, ancestors, reserved);
       }
@@ -515,8 +524,32 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
           state,
           findings,
         );
-        const outErr = new Error(redactedMsg);
-        outErr.name = value.name;
+        const outErr =
+          value instanceof AggregateError
+            ? new AggregateError(
+                (await walkRedactAsync(
+                  value.errors,
+                  `${path}.errors`,
+                  depth + 1,
+                  ancestors,
+                  backend,
+                  state,
+                  findings,
+                )) as unknown[],
+                redactedMsg,
+              )
+            : new Error(redactedMsg);
+        if (typeof value.name === 'string') {
+          const nameSpans = await backend.detect(value.name);
+          outErr.name = applyRedactionSpans(
+            value.name,
+            nameSpans,
+            `${path}.name`,
+            threshold,
+            state,
+            findings,
+          );
+        }
         if (typeof value.stack === 'string') {
           const stackSpans = await backend.detect(value.stack);
           outErr.stack = applyRedactionSpans(
@@ -541,6 +574,9 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
         }
         const outRecord = outErr as unknown as Record<string, unknown>;
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+          if (key === 'name') {
+            continue;
+          }
           const keySpans = await backend.detect(key);
           const redactedKey = applyRedactionSpans(
             key,
@@ -768,8 +804,31 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
           state,
           findings,
         );
-        const outErr = new Error(redactedMsg);
-        outErr.name = value.name;
+        const outErr =
+          value instanceof AggregateError
+            ? new AggregateError(
+                walkRedactSync(
+                  value.errors,
+                  `${path}.errors`,
+                  depth + 1,
+                  ancestors,
+                  state,
+                  findings,
+                ) as unknown[],
+                redactedMsg,
+              )
+            : new Error(redactedMsg);
+        if (typeof value.name === 'string') {
+          const nameSpans = backend.detect(value.name);
+          outErr.name = applyRedactionSpans(
+            value.name,
+            nameSpans,
+            `${path}.name`,
+            threshold,
+            state,
+            findings,
+          );
+        }
         if (typeof value.stack === 'string') {
           const stackSpans = backend.detect(value.stack);
           outErr.stack = applyRedactionSpans(
@@ -793,6 +852,9 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
         }
         const outRecord = outErr as unknown as Record<string, unknown>;
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
+          if (key === 'name') {
+            continue;
+          }
           const keySpans = backend.detect(key);
           const redactedKey = applyRedactionSpans(
             key,

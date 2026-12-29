@@ -104,6 +104,9 @@ function walkStrings(
 
     if (value instanceof Error) {
       walkStrings(value.message, `${path}.message`, findings, ancestors, depth + 1);
+      if (value instanceof AggregateError) {
+        walkStrings(value.errors, `${path}.errors`, findings, ancestors, depth + 1);
+      }
       if ('cause' in value && value.cause !== undefined) {
         walkStrings(value.cause, `${path}.cause`, findings, ancestors, depth + 1);
       }

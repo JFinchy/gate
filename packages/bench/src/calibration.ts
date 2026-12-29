@@ -146,7 +146,20 @@ export async function evaluateJudgeCalibration(
     });
 
     const judgePass = verdict.passed;
-    if (c.humanVerdict && judgePass) {
+    if (verdict.error !== undefined) {
+      // Malformed judge responses must never inflate true negatives or agreement.
+      if (c.humanVerdict) {
+        fn += 1;
+      } else {
+        fp += 1;
+      }
+      mismatches.push({
+        caseId: c.id,
+        humanVerdict: c.humanVerdict,
+        judgeVerdict: judgePass,
+        error: verdict.error,
+      });
+    } else if (c.humanVerdict && judgePass) {
       tp += 1;
     } else if (!c.humanVerdict && !judgePass) {
       tn += 1;
@@ -156,7 +169,6 @@ export async function evaluateJudgeCalibration(
         caseId: c.id,
         humanVerdict: false,
         judgeVerdict: true,
-        ...(verdict.error !== undefined ? { error: verdict.error } : {}),
       });
     } else {
       fn += 1;
@@ -164,7 +176,6 @@ export async function evaluateJudgeCalibration(
         caseId: c.id,
         humanVerdict: true,
         judgeVerdict: false,
-        ...(verdict.error !== undefined ? { error: verdict.error } : {}),
       });
     }
   }

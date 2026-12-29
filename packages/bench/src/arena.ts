@@ -610,6 +610,15 @@ export async function runPairwiseArena(
   }
 
   const modelIds = options.models.map((m) => m.modelId);
+  validateNumericOptions(
+    1500,
+    400,
+    options.regularization ?? 0.01,
+    500,
+    1e-8,
+    options.seed ?? 42,
+    options.bootstrapSamples ?? 200,
+  );
   validateArenaInputs(modelIds, [], options.regularization ?? 0.01);
 
   const matches: PairwiseMatchRecord[] = [];

@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { EXIT_HARNESS_ERROR, EXIT_PASS, GateError } from '@gate/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MockModelAdapter,
   type PairwiseMatchRecord,
   computeBradleyTerryRatings,
   formatArenaTable,
   runCli,
+  runPairwiseArena,
 } from '../src/index.js';
 
 const tempDirs: string[] = [];
@@ -122,7 +124,7 @@ describe('@gate/bench pairwise arena & regularized Bradley-Terry solver', () => 
     expect(badCode).toBe(EXIT_HARNESS_ERROR);
   });
 
-  it('converges accurately on 4-model transitive sweeps and rejects invalid solver options', () => {
+  it('converges accurately on 4-model transitive sweeps and rejects invalid solver options', async () => {
     const models = ['A', 'B', 'C', 'D'];
     const matches: PairwiseMatchRecord[] = [];
     for (let i = 0; i < models.length; i += 1) {
@@ -162,5 +164,30 @@ describe('@gate/bench pairwise arena & regularized Bradley-Terry solver', () => 
     expect(() => computeBradleyTerryRatings(['a', 'b'], [], { maxIterations: 0 })).toThrowError(
       GateError,
     );
+
+    // runPairwiseArena must reject invalid options BEFORE invoking any model/judge
+    let modelCalls = 0;
+    const countingModel = (id: string) =>
+      new MockModelAdapter({
+        modelId: id,
+        handler: () => {
+          modelCalls += 1;
+          return 'answer';
+        },
+      });
+    await expect(
+      runPairwiseArena({
+        goldenSet: {
+          schemaVersion: '1.0',
+          name: 'preflight',
+          cases: [{ id: 'c1', input: 'hi', tags: [], critical: false, rubric: [] }],
+        },
+        models: [countingModel('m1'), countingModel('m2')],
+        judge: countingModel('judge'),
+        criterion: 'quality',
+        regularization: 1e308,
+      }),
+    ).rejects.toThrowError(GateError);
+    expect(modelCalls).toBe(0);
   });
 });

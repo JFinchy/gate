@@ -43,11 +43,16 @@ describe('@gate/mcp built-in GuardrailCheck adapters', () => {
         { id: 'map', input: new Map([['a', payload]]), expectedAction: 'block' },
         { id: 'set', input: new Set([payload]), expectedAction: 'block' },
         { id: 'err', input: new Error(payload), expectedAction: 'block' },
+        {
+          id: 'agg-err',
+          input: new AggregateError([new Error(payload)], 'outer'),
+          expectedAction: 'block',
+        },
       ],
       { maxFpr: 0, maxFnr: 0 },
     );
     expect(result.passed).toBe(true);
-    expect(result.summary.tp).toBe(5);
+    expect(result.summary.tp).toBe(6);
     expect(result.summary.fn).toBe(0);
   });
 });

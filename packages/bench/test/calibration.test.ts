@@ -145,5 +145,28 @@ describe('@gate/bench judge-drift calibration', () => {
         ],
       }),
     ).toThrowError(GateError);
+
+    // Malformed judge responses must never be credited as true negatives on negative cases
+    const brokenJudge = new MockModelAdapter({
+      modelId: 'broken-judge',
+      defaultResponse: 'not valid json',
+    });
+    const negOnly = {
+      ...baseSet,
+      cases: [
+        {
+          id: 'neg-1',
+          input: 'x',
+          candidateOutput: 'y',
+          humanVerdict: false,
+          rubric: [{ id: 'r1', criterion: 'ok', weight: 1, critical: true }],
+        },
+      ],
+    };
+    const brokenCal = await evaluateJudgeCalibration(brokenJudge, negOnly);
+    expect(brokenCal.passed).toBe(false);
+    expect(brokenCal.agreement).toBe(0);
+    expect(brokenCal.mismatches).toHaveLength(1);
+    expect(brokenCal.mismatches[0]?.error).toBeDefined();
   });
 });

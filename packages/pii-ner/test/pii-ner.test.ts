@@ -159,6 +159,17 @@ describe('@gate/pii-ner optional ONNX plugin (S8.3)', () => {
     expect(errRes.redacted.message).toBe('[PERSON_1]');
     errRes.session.dispose();
 
+    const aggRes = await scanner.redactAsync(new AggregateError([new Error('Jane')], 'outer'));
+    expect(aggRes.redacted).toBeInstanceOf(AggregateError);
+    expect((aggRes.redacted.errors[0] as Error).message).toBe('[PERSON_1]');
+    aggRes.session.dispose();
+
+    const namedErr = new Error('outer');
+    Object.defineProperty(namedErr, 'name', { value: 'Jane', enumerable: false });
+    const namedRes = await scanner.redactAsync(namedErr);
+    expect(namedRes.redacted.name).toBe('[PERSON_1]');
+    namedRes.session.dispose();
+
     const dateInput = new Date('2026-01-01T00:00:00Z');
     const dateRes = await scanner.redactAsync(dateInput);
     expect(dateRes.redacted).toBeInstanceOf(Date);
