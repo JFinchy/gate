@@ -22,6 +22,25 @@ const DEFAULT_THRESHOLD = 0.7;
 const MAX_DEPTH = 32;
 const TOKEN_REGEX = /\[[A-Z0-9_]+_\d+\]/g;
 const MODEL_REPO_DOC = 'arsentev-ai/piiranha-alternative-detect-personal-information';
+const HANDLED_ERROR_KEYS = new Set(['name', 'message', 'stack', 'cause']);
+
+function isHandledErrorKey(value: Error, key: string): boolean {
+  return HANDLED_ERROR_KEYS.has(key) || (value instanceof AggregateError && key === 'errors');
+}
+
+function readErrorStack(value: Error, path: string): unknown {
+  try {
+    return value.stack;
+  } catch (cause) {
+    throw new GateError(
+      'GATE_PII_FAIL_CLOSED',
+      EXIT_HARNESS_ERROR,
+      `PII NER scanner failed reading Error.stack at path "${path}".`,
+      { path },
+      { cause },
+    );
+  }
+}
 
 interface InternalSessionState {
   readonly tokens: Map<string, string>;
@@ -287,14 +306,23 @@ function collectReservedTokens(
       return;
     }
     if (value instanceof Error) {
-      if (typeof value.name === 'string') {
-        reserveTokensInString(value.name, reserved);
-      } else if (value.name !== undefined) {
-        collectReservedTokens(value.name, `${path}.name`, depth + 1, ancestors, reserved);
+      const rawName: unknown = value.name;
+      if (typeof rawName === 'string') {
+        reserveTokensInString(rawName, reserved);
+      } else if (rawName !== undefined) {
+        collectReservedTokens(rawName, `${path}.name`, depth + 1, ancestors, reserved);
       }
-      reserveTokensInString(value.message, reserved);
-      if (typeof value.stack === 'string') {
-        reserveTokensInString(value.stack, reserved);
+      const rawMessage: unknown = value.message;
+      if (typeof rawMessage === 'string') {
+        reserveTokensInString(rawMessage, reserved);
+      } else if (rawMessage !== undefined) {
+        collectReservedTokens(rawMessage, `${path}.message`, depth + 1, ancestors, reserved);
+      }
+      const rawStack: unknown = readErrorStack(value, path);
+      if (typeof rawStack === 'string') {
+        reserveTokensInString(rawStack, reserved);
+      } else if (rawStack !== undefined) {
+        collectReservedTokens(rawStack, `${path}.stack`, depth + 1, ancestors, reserved);
       }
       if (value instanceof AggregateError) {
         collectReservedTokens(value.errors, `${path}.errors`, depth + 1, ancestors, reserved);
@@ -303,7 +331,7 @@ function collectReservedTokens(
         collectReservedTokens(value.cause, `${path}.cause`, depth + 1, ancestors, reserved);
       }
       for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
-        if (key === 'name') {
+        if (isHandledErrorKey(value, key)) {
           continue;
         }
         reserveTokensInString(key, reserved);
@@ -517,44 +545,64 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
       }
 
       if (value instanceof Error) {
-        const msgSpans = await backend.detect(value.message);
-        const redactedMsg = applyRedactionSpans(
-          value.message,
-          msgSpans,
-          `${path}.message`,
-          threshold,
-          state,
-          findings,
-        );
+        const rawMessage: unknown = value.message;
+        const redactedMsg =
+          typeof rawMessage === 'string'
+            ? applyRedactionSpans(
+                rawMessage,
+                await backend.detect(rawMessage),
+                `${path}.message`,
+                threshold,
+                state,
+                findings,
+              )
+            : '';
+        const redactedErrors =
+          value instanceof AggregateError
+            ? await walkRedactAsync(
+                value.errors,
+                `${path}.errors`,
+                depth + 1,
+                ancestors,
+                backend,
+                state,
+                findings,
+              )
+            : undefined;
         const outErr =
           value instanceof AggregateError
-            ? new AggregateError(
-                (await walkRedactAsync(
-                  value.errors,
-                  `${path}.errors`,
-                  depth + 1,
-                  ancestors,
-                  backend,
-                  state,
-                  findings,
-                )) as unknown[],
-                redactedMsg,
-              )
+            ? new AggregateError(Array.isArray(redactedErrors) ? redactedErrors : [], redactedMsg)
             : new Error(redactedMsg);
         const outRecord = outErr as unknown as Record<string, unknown>;
-        if (typeof value.name === 'string') {
-          const nameSpans = await backend.detect(value.name);
+        if (value instanceof AggregateError && !Array.isArray(redactedErrors)) {
+          defineOwnDataProperty(outRecord, 'errors', redactedErrors);
+        }
+        if (typeof rawMessage !== 'string' && rawMessage !== undefined) {
+          const redactedMsgVal = await walkRedactAsync(
+            rawMessage,
+            `${path}.message`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'message', redactedMsgVal);
+        }
+        const rawName: unknown = value.name;
+        if (typeof rawName === 'string') {
+          const nameSpans = await backend.detect(rawName);
           outErr.name = applyRedactionSpans(
-            value.name,
+            rawName,
             nameSpans,
             `${path}.name`,
             threshold,
             state,
             findings,
           );
-        } else if (value.name !== undefined) {
+        } else if (rawName !== undefined) {
           const redactedNameVal = await walkRedactAsync(
-            value.name,
+            rawName,
             `${path}.name`,
             depth + 1,
             ancestors,
@@ -564,16 +612,28 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
           );
           defineOwnDataProperty(outRecord, 'name', redactedNameVal);
         }
-        if (typeof value.stack === 'string') {
-          const stackSpans = await backend.detect(value.stack);
+        const rawStack: unknown = readErrorStack(value, path);
+        if (typeof rawStack === 'string') {
+          const stackSpans = await backend.detect(rawStack);
           outErr.stack = applyRedactionSpans(
-            value.stack,
+            rawStack,
             stackSpans,
             `${path}.stack`,
             threshold,
             state,
             findings,
           );
+        } else if (rawStack !== undefined) {
+          const redactedStackVal = await walkRedactAsync(
+            rawStack,
+            `${path}.stack`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'stack', redactedStackVal);
         }
         if ('cause' in value && value.cause !== undefined) {
           outErr.cause = await walkRedactAsync(
@@ -587,7 +647,7 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
           );
         }
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
-          if (key === 'name') {
+          if (isHandledErrorKey(value, key)) {
             continue;
           }
           const keySpans = await backend.detect(key);
@@ -808,43 +868,55 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
       }
 
       if (value instanceof Error) {
-        const msgSpans = backend.detect(value.message);
-        const redactedMsg = applyRedactionSpans(
-          value.message,
-          msgSpans,
-          `${path}.message`,
-          threshold,
-          state,
-          findings,
-        );
+        const rawMessage: unknown = value.message;
+        const redactedMsg =
+          typeof rawMessage === 'string'
+            ? applyRedactionSpans(
+                rawMessage,
+                backend.detect(rawMessage),
+                `${path}.message`,
+                threshold,
+                state,
+                findings,
+              )
+            : '';
+        const redactedErrors =
+          value instanceof AggregateError
+            ? walkRedactSync(value.errors, `${path}.errors`, depth + 1, ancestors, state, findings)
+            : undefined;
         const outErr =
           value instanceof AggregateError
-            ? new AggregateError(
-                walkRedactSync(
-                  value.errors,
-                  `${path}.errors`,
-                  depth + 1,
-                  ancestors,
-                  state,
-                  findings,
-                ) as unknown[],
-                redactedMsg,
-              )
+            ? new AggregateError(Array.isArray(redactedErrors) ? redactedErrors : [], redactedMsg)
             : new Error(redactedMsg);
         const outRecord = outErr as unknown as Record<string, unknown>;
-        if (typeof value.name === 'string') {
-          const nameSpans = backend.detect(value.name);
+        if (value instanceof AggregateError && !Array.isArray(redactedErrors)) {
+          defineOwnDataProperty(outRecord, 'errors', redactedErrors);
+        }
+        if (typeof rawMessage !== 'string' && rawMessage !== undefined) {
+          const redactedMsgVal = walkRedactSync(
+            rawMessage,
+            `${path}.message`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'message', redactedMsgVal);
+        }
+        const rawName: unknown = value.name;
+        if (typeof rawName === 'string') {
+          const nameSpans = backend.detect(rawName);
           outErr.name = applyRedactionSpans(
-            value.name,
+            rawName,
             nameSpans,
             `${path}.name`,
             threshold,
             state,
             findings,
           );
-        } else if (value.name !== undefined) {
+        } else if (rawName !== undefined) {
           const redactedNameVal = walkRedactSync(
-            value.name,
+            rawName,
             `${path}.name`,
             depth + 1,
             ancestors,
@@ -853,16 +925,27 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
           );
           defineOwnDataProperty(outRecord, 'name', redactedNameVal);
         }
-        if (typeof value.stack === 'string') {
-          const stackSpans = backend.detect(value.stack);
+        const rawStack: unknown = readErrorStack(value, path);
+        if (typeof rawStack === 'string') {
+          const stackSpans = backend.detect(rawStack);
           outErr.stack = applyRedactionSpans(
-            value.stack,
+            rawStack,
             stackSpans,
             `${path}.stack`,
             threshold,
             state,
             findings,
           );
+        } else if (rawStack !== undefined) {
+          const redactedStackVal = walkRedactSync(
+            rawStack,
+            `${path}.stack`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'stack', redactedStackVal);
         }
         if ('cause' in value && value.cause !== undefined) {
           outErr.cause = walkRedactSync(
@@ -875,7 +958,7 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
           );
         }
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
-          if (key === 'name') {
+          if (isHandledErrorKey(value, key)) {
             continue;
           }
           const keySpans = backend.detect(key);

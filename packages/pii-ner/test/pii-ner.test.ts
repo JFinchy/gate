@@ -207,6 +207,75 @@ describe('@gate/pii-ner optional ONNX plugin (S8.3)', () => {
     );
     syncObjNameRes.session.dispose();
 
+    // Non-enumerable non-string Error.stack
+    const objStackErr = new Error('outer');
+    Object.defineProperty(objStackErr, 'stack', { value: { secret: 'Jane' }, enumerable: false });
+    const objStackRes = await scanner.redactAsync(objStackErr);
+    expect((objStackRes.redacted.stack as unknown as { secret: string }).secret).toBe('[PERSON_1]');
+    objStackRes.session.dispose();
+
+    const bufStackErr = new Error('outer');
+    Object.defineProperty(bufStackErr, 'stack', { value: Buffer.from('Jane'), enumerable: false });
+    await expect(scanner.scanAsync(bufStackErr)).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    // Non-string Error.message (must redact or fail closed, never throw raw TypeError)
+    const objMsgErr = new Error('outer');
+    (objMsgErr as unknown as { message: unknown }).message = { secret: 'Jane' };
+    const objMsgRes = await scanner.redactAsync(objMsgErr);
+    expect((objMsgRes.redacted.message as unknown as { secret: string }).secret).toBe('[PERSON_1]');
+    objMsgRes.session.dispose();
+
+    const bufMsgErr = new Error('outer');
+    (bufMsgErr as unknown as { message: unknown }).message = Buffer.from('Jane');
+    await expect(scanner.scanAsync(bufMsgErr)).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    // Fresh Error with Object.create(null) or Symbol name must fail closed cleanly on lazy stack getter
+    const nullProtoNameErr = new Error('outer');
+    (nullProtoNameErr as unknown as { name: unknown }).name = Object.assign(Object.create(null), {
+      secret: 'Jane',
+    });
+    await expect(scanner.redactAsync(nullProtoNameErr)).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const symbolNameErr = new Error('outer');
+    (symbolNameErr as unknown as { name: unknown }).name = Symbol('s');
+    await expect(scanner.redactAsync(symbolNameErr)).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    // 8-level enumerable cause chain must stay O(N) with zero duplicate findings
+    let detectCalls = 0;
+    const countingScanner = createOnnxPiiScanner({
+      backend: {
+        detect(text) {
+          detectCalls += 1;
+          const idx = text.indexOf('Jane');
+          return idx >= 0 ? [{ entityType: 'PERSON', start: idx, end: idx + 4, score: 0.95 }] : [];
+        },
+      },
+    });
+    let chain = new Error('leaf Jane');
+    chain.stack = 'clean';
+    for (let i = 0; i < 8; i += 1) {
+      const outer = new Error(`lvl-${String(i)}`);
+      outer.stack = 'clean';
+      outer.cause = chain;
+      chain = outer;
+    }
+    const chainRes = await countingScanner.redactAsync(chain);
+    expect(chainRes.findings).toHaveLength(1);
+    expect(detectCalls).toBeLessThanOrEqual(40);
+    chainRes.session.dispose();
+
     const dateInput = new Date('2026-01-01T00:00:00Z');
     const dateRes = await scanner.redactAsync(dateInput);
     expect(dateRes.redacted).toBeInstanceOf(Date);
