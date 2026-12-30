@@ -170,6 +170,43 @@ describe('@gate/pii-ner optional ONNX plugin (S8.3)', () => {
     expect(namedRes.redacted.name).toBe('[PERSON_1]');
     namedRes.session.dispose();
 
+    // Non-string Error.name (enumerable and non-enumerable) must be scanned and redacted
+    const objNameErr = new Error('outer');
+    (objNameErr as unknown as { name: unknown }).name = { secret: 'Jane' };
+    const objNameRes = await scanner.redactAsync(objNameErr);
+    expect((objNameRes.redacted.name as unknown as { secret: string }).secret).toBe('[PERSON_1]');
+    expect(objNameRes.findings).toHaveLength(1);
+    objNameRes.session.dispose();
+
+    const nonEnumObjNameErr = new Error('outer');
+    Object.defineProperty(nonEnumObjNameErr, 'name', {
+      value: { secret: 'Jane' },
+      enumerable: false,
+    });
+    const nonEnumFindings = await scanner.scanAsync(nonEnumObjNameErr);
+    expect(nonEnumFindings).toHaveLength(1);
+
+    const bufNameErr = new Error('outer');
+    (bufNameErr as unknown as { name: unknown }).name = Buffer.from('Jane');
+    await expect(scanner.scanAsync(bufNameErr)).rejects.toMatchObject({
+      code: 'GATE_PII_FAIL_CLOSED',
+      exitCode: EXIT_HARNESS_ERROR,
+    });
+
+    const syncScanner = createSyncOnnxPiiScanner({
+      backend: {
+        detect(text) {
+          const idx = text.indexOf('Jane');
+          return idx >= 0 ? [{ entityType: 'PERSON', start: idx, end: idx + 4, score: 0.95 }] : [];
+        },
+      },
+    });
+    const syncObjNameRes = syncScanner.redact(objNameErr);
+    expect((syncObjNameRes.redacted.name as unknown as { secret: string }).secret).toBe(
+      '[PERSON_1]',
+    );
+    syncObjNameRes.session.dispose();
+
     const dateInput = new Date('2026-01-01T00:00:00Z');
     const dateRes = await scanner.redactAsync(dateInput);
     expect(dateRes.redacted).toBeInstanceOf(Date);

@@ -289,6 +289,8 @@ function collectReservedTokens(
     if (value instanceof Error) {
       if (typeof value.name === 'string') {
         reserveTokensInString(value.name, reserved);
+      } else if (value.name !== undefined) {
+        collectReservedTokens(value.name, `${path}.name`, depth + 1, ancestors, reserved);
       }
       reserveTokensInString(value.message, reserved);
       if (typeof value.stack === 'string') {
@@ -539,6 +541,7 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
                 redactedMsg,
               )
             : new Error(redactedMsg);
+        const outRecord = outErr as unknown as Record<string, unknown>;
         if (typeof value.name === 'string') {
           const nameSpans = await backend.detect(value.name);
           outErr.name = applyRedactionSpans(
@@ -549,6 +552,17 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
             state,
             findings,
           );
+        } else if (value.name !== undefined) {
+          const redactedNameVal = await walkRedactAsync(
+            value.name,
+            `${path}.name`,
+            depth + 1,
+            ancestors,
+            backend,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'name', redactedNameVal);
         }
         if (typeof value.stack === 'string') {
           const stackSpans = await backend.detect(value.stack);
@@ -572,7 +586,6 @@ export function createOnnxPiiScanner(options: CreateOnnxPiiScannerOptions = {}):
             findings,
           );
         }
-        const outRecord = outErr as unknown as Record<string, unknown>;
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
           if (key === 'name') {
             continue;
@@ -818,6 +831,7 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
                 redactedMsg,
               )
             : new Error(redactedMsg);
+        const outRecord = outErr as unknown as Record<string, unknown>;
         if (typeof value.name === 'string') {
           const nameSpans = backend.detect(value.name);
           outErr.name = applyRedactionSpans(
@@ -828,6 +842,16 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
             state,
             findings,
           );
+        } else if (value.name !== undefined) {
+          const redactedNameVal = walkRedactSync(
+            value.name,
+            `${path}.name`,
+            depth + 1,
+            ancestors,
+            state,
+            findings,
+          );
+          defineOwnDataProperty(outRecord, 'name', redactedNameVal);
         }
         if (typeof value.stack === 'string') {
           const stackSpans = backend.detect(value.stack);
@@ -850,7 +874,6 @@ export function createSyncOnnxPiiScanner(options: CreateSyncOnnxPiiScannerOption
             findings,
           );
         }
-        const outRecord = outErr as unknown as Record<string, unknown>;
         for (const [key, entry] of Object.entries(value as unknown as Record<string, unknown>)) {
           if (key === 'name') {
             continue;
