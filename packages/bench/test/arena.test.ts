@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { EXIT_HARNESS_ERROR, EXIT_PASS, GateError } from '@gate/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  MockModelAdapter,
   type PairwiseMatchRecord,
   computeBradleyTerryRatings,
   formatArenaTable,
   runCli,
+  runPairwiseArena,
 } from '../src/index.js';
 
 const tempDirs: string[] = [];
@@ -120,5 +122,72 @@ describe('@gate/bench pairwise arena & regularized Bradley-Terry solver', () => 
 
     const badCode = await runCli(['arena', '--golden-set', goldenPath, '--mock'], io);
     expect(badCode).toBe(EXIT_HARNESS_ERROR);
+  });
+
+  it('converges accurately on 4-model transitive sweeps and rejects invalid solver options', async () => {
+    const models = ['A', 'B', 'C', 'D'];
+    const matches: PairwiseMatchRecord[] = [];
+    for (let i = 0; i < models.length; i += 1) {
+      for (let j = i + 1; j < models.length; j += 1) {
+        const modelA = models[i] ?? 'A';
+        const modelB = models[j] ?? 'B';
+        for (let m = 0; m < 100; m += 1) {
+          matches.push({ modelA, modelB, winner: 'A' });
+        }
+      }
+    }
+
+    const fwd = computeBradleyTerryRatings(models, matches, { bootstrapSamples: 0 });
+    const rev = computeBradleyTerryRatings(models, [...matches].reverse(), { bootstrapSamples: 0 });
+    expect(fwd.rankings.map((r) => r.modelId)).toEqual(['A', 'B', 'C', 'D']);
+    for (let i = 0; i < models.length; i += 1) {
+      expect(Number.isFinite(fwd.rankings[i]?.elo)).toBe(true);
+      expect(fwd.rankings[i]?.elo).toBeCloseTo(rev.rankings[i]?.elo ?? 0, 8);
+    }
+    // Strictly antisymmetric transitive sweep centers around 1500
+    expect(fwd.rankings[0]?.elo).toBeGreaterThan(3500);
+    expect(fwd.rankings[3]?.elo).toBeLessThan(-500);
+
+    expect(() =>
+      computeBradleyTerryRatings(['a', 'b'], [], { regularization: 1e308 }),
+    ).toThrowError(GateError);
+    expect(() =>
+      computeBradleyTerryRatings(['a', 'b'], [], { bootstrapSamples: Number.POSITIVE_INFINITY }),
+    ).toThrowError(GateError);
+    expect(() =>
+      computeBradleyTerryRatings(['a', 'b'], [], { baseRating: Number.NaN }),
+    ).toThrowError(GateError);
+    expect(() => computeBradleyTerryRatings(['a', 'b'], [], { scale: 0 })).toThrowError(GateError);
+    expect(() =>
+      computeBradleyTerryRatings(['a', 'b'], [], { tolerance: Number.NaN }),
+    ).toThrowError(GateError);
+    expect(() => computeBradleyTerryRatings(['a', 'b'], [], { maxIterations: 0 })).toThrowError(
+      GateError,
+    );
+
+    // runPairwiseArena must reject invalid options BEFORE invoking any model/judge
+    let modelCalls = 0;
+    const countingModel = (id: string) =>
+      new MockModelAdapter({
+        modelId: id,
+        handler: () => {
+          modelCalls += 1;
+          return 'answer';
+        },
+      });
+    await expect(
+      runPairwiseArena({
+        goldenSet: {
+          schemaVersion: '1.0',
+          name: 'preflight',
+          cases: [{ id: 'c1', input: 'hi', tags: [], critical: false, rubric: [] }],
+        },
+        models: [countingModel('m1'), countingModel('m2')],
+        judge: countingModel('judge'),
+        criterion: 'quality',
+        regularization: 1e308,
+      }),
+    ).rejects.toThrowError(GateError);
+    expect(modelCalls).toBe(0);
   });
 });

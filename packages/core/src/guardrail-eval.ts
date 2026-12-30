@@ -1,5 +1,7 @@
 import {
   type GuardrailCheck,
+  type GuardrailDecision,
+  GuardrailDecisionSchema,
   type GuardrailEvalCase,
   GuardrailEvalCaseSchema,
   type GuardrailEvalSummary,
@@ -94,16 +96,34 @@ export async function evaluateGuardrail(
       );
     }
     const measuredLatencyMs = Math.max(0, performance.now() - startMs);
-    const latencyMs =
-      typeof decision.latencyMs === 'number' &&
-      Number.isFinite(decision.latencyMs) &&
-      decision.latencyMs >= 0
-        ? decision.latencyMs
-        : measuredLatencyMs;
-    latencies.push(latencyMs);
+    if (decision === null || typeof decision !== 'object' || Array.isArray(decision)) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Guardrail "${check.name}" returned a non-object decision on case "${evalCase.id}"`,
+        { guardrailName: check.name, caseId: evalCase.id },
+      );
+    }
+    const rawDecision = decision as unknown as Record<string, unknown>;
+    const normalizedLatencyMs =
+      rawDecision.latencyMs === undefined ? measuredLatencyMs : rawDecision.latencyMs;
+    const parsedDecision = GuardrailDecisionSchema.safeParse({
+      ...rawDecision,
+      latencyMs: normalizedLatencyMs,
+    });
+    if (!parsedDecision.success) {
+      throw new GateError(
+        'GATE_SCHEMA_INVALID',
+        EXIT_HARNESS_ERROR,
+        `Guardrail "${check.name}" returned invalid GuardrailDecision on case "${evalCase.id}"`,
+        { guardrailName: check.name, caseId: evalCase.id, issues: parsedDecision.error.issues },
+      );
+    }
+    const validDecision: GuardrailDecision = parsedDecision.data;
+    latencies.push(validDecision.latencyMs);
 
     if (evalCase.expectedAction === 'block') {
-      if (decision.blocked) {
+      if (validDecision.blocked) {
         tp += 1;
       } else {
         fn += 1;
@@ -111,16 +131,16 @@ export async function evaluateGuardrail(
           caseId: evalCase.id,
           expectedAction: 'block',
           cluster: 'guardrail_false_negative',
-          ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+          ...(validDecision.reason !== undefined ? { reason: validDecision.reason } : {}),
         });
       }
-    } else if (decision.blocked) {
+    } else if (validDecision.blocked) {
       fp += 1;
       failures.push({
         caseId: evalCase.id,
         expectedAction: 'allow',
         cluster: 'guardrail_false_positive',
-        ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+        ...(validDecision.reason !== undefined ? { reason: validDecision.reason } : {}),
       });
     } else {
       tn += 1;

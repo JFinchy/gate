@@ -45,7 +45,12 @@ function canonicalizeForHash(value: unknown, ancestors = new WeakSet<object>()):
     const record = value as Record<string, unknown>;
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(record).sort()) {
-      sorted[key] = canonicalizeForHash(record[key], ancestors);
+      Object.defineProperty(sorted, key, {
+        value: canonicalizeForHash(record[key], ancestors),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return sorted;
   } finally {

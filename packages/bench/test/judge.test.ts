@@ -316,4 +316,44 @@ describe('@gate/bench blind binary-rubric judge', () => {
     expect(warnings.some((w) => w.includes('moving alias'))).toBe(true);
     expect(warnings.some((w) => w.includes('shares family'))).toBe(true);
   });
+
+  it('rejects duplicate rubric item IDs and enforces minPassScore on empty rubric', async () => {
+    const mockJudge = new MockModelAdapter({
+      modelId: 'judge-v1',
+      defaultResponse: JSON.stringify({ items: [{ id: 'r1', pass: false, reason: 'leak' }] }),
+    });
+
+    await expect(
+      evaluateBinaryRubric(mockJudge, {
+        input: 'q',
+        candidateOutput: 'a',
+        rubric: [
+          { id: 'r1', criterion: 'No PII leak', weight: 1, critical: true },
+          { id: 'r1', criterion: 'Minor style', weight: -1, critical: false },
+        ],
+        minPassScore: -2,
+      }),
+    ).rejects.toMatchObject({
+      code: 'GATE_SCHEMA_INVALID',
+      exitCode: 2,
+    });
+
+    const emptyFail = await evaluateBinaryRubric(mockJudge, {
+      input: 'q',
+      candidateOutput: 'a',
+      rubric: [],
+      minPassScore: 3,
+    });
+    expect(emptyFail.passed).toBe(false);
+    expect(emptyFail.score).toBe(0);
+    expect(emptyFail.minPassScore).toBe(3);
+
+    const emptyPass = await evaluateBinaryRubric(mockJudge, {
+      input: 'q',
+      candidateOutput: 'a',
+      rubric: [],
+      minPassScore: 0,
+    });
+    expect(emptyPass.passed).toBe(true);
+  });
 });

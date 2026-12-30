@@ -77,7 +77,48 @@ function walkStrings(
       return;
     }
 
+    if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+      const decoded = Buffer.from(value).toString('utf8');
+      walkStrings(decoded, `${path}[bytes]`, findings, ancestors, depth + 1);
+      return;
+    }
+
+    if (value instanceof Map) {
+      let idx = 0;
+      for (const [k, v] of value.entries()) {
+        walkStrings(k, `${path}.[mapKey:${idx}]`, findings, ancestors, depth + 1);
+        walkStrings(v, `${path}.[mapVal:${idx}]`, findings, ancestors, depth + 1);
+        idx += 1;
+      }
+      return;
+    }
+
+    if (value instanceof Set) {
+      let idx = 0;
+      for (const item of value.values()) {
+        walkStrings(item, `${path}[${idx}]`, findings, ancestors, depth + 1);
+        idx += 1;
+      }
+      return;
+    }
+
+    if (value instanceof Error) {
+      walkStrings(value.message, `${path}.message`, findings, ancestors, depth + 1);
+      if (value instanceof AggregateError) {
+        walkStrings(value.errors, `${path}.errors`, findings, ancestors, depth + 1);
+      }
+      if ('cause' in value && value.cause !== undefined) {
+        walkStrings(value.cause, `${path}.cause`, findings, ancestors, depth + 1);
+      }
+      for (const [key, propVal] of Object.entries(value as unknown as Record<string, unknown>)) {
+        walkStrings(key, `${path}.[key]`, findings, ancestors, depth + 1);
+        walkStrings(propVal, `${path}.${key}`, findings, ancestors, depth + 1);
+      }
+      return;
+    }
+
     for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
+      walkStrings(key, `${path}.[key]`, findings, ancestors, depth + 1);
       walkStrings(propVal, `${path}.${key}`, findings, ancestors, depth + 1);
     }
   } finally {

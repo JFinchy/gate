@@ -85,6 +85,18 @@ export function computeRetrievalMetrics(input: RetrievalCase, k: number): Retrie
   const uniqueRetrieved = dedupePreserveOrder(input.retrievedIds);
   const relevantSet = new Set(input.relevantIds);
 
+  if (input.relevanceGrades !== undefined) {
+    for (const [id, grade] of Object.entries(input.relevanceGrades)) {
+      if (grade > 0 && !relevantSet.has(id)) {
+        throw new GateError(
+          'GATE_SCHEMA_INVALID',
+          EXIT_HARNESS_ERROR,
+          `Relevance grade for "${id}" is positive (${String(grade)}) but "${id}" is missing from relevantIds`,
+        );
+      }
+    }
+  }
+
   if (relevantSet.size === 0) {
     return {
       k,
@@ -96,6 +108,14 @@ export function computeRetrievalMetrics(input: RetrievalCase, k: number): Retrie
       noRelevantDocs: true,
     };
   }
+
+  const idealGrades = Array.from(relevantSet)
+    .map((id) => readRelevanceGrade(id, relevantSet, input.relevanceGrades))
+    .filter((grade) => grade > 0)
+    .sort((a, b) => b - a)
+    .slice(0, k);
+
+  const maxRel = idealGrades[0] ?? 0;
 
   const topK = uniqueRetrieved.slice(0, k);
   let hits = 0;
@@ -109,35 +129,25 @@ export function computeRetrievalMetrics(input: RetrievalCase, k: number): Retrie
     if (relevantSet.has(id)) {
       hits += 1;
     }
-    const rel = readRelevanceGrade(id, relevantSet, input.relevanceGrades);
-    if (rel > 0) {
-      dcg += (2 ** rel - 1) / Math.log2(i + 2);
+    if (maxRel > 0) {
+      const rel = readRelevanceGrade(id, relevantSet, input.relevanceGrades);
+      if (rel > 0) {
+        // Shift gain by maxRel so 2**rel never overflows to Infinity/NaN for large grades.
+        dcg += (2 ** (rel - maxRel) - 2 ** -maxRel) / Math.log2(i + 2);
+      }
     }
   }
 
   const firstHitIndex = uniqueRetrieved.findIndex((id) => relevantSet.has(id));
   const mrr = firstHitIndex === -1 ? 0 : 1 / (firstHitIndex + 1);
 
-  const idealIds = new Set<string>(relevantSet);
-  if (input.relevanceGrades !== undefined) {
-    for (const [id, grade] of Object.entries(input.relevanceGrades)) {
-      if (grade > 0) {
-        idealIds.add(id);
-      }
-    }
-  }
-
-  const idealGrades = Array.from(idealIds)
-    .map((id) => readRelevanceGrade(id, relevantSet, input.relevanceGrades))
-    .filter((grade) => grade > 0)
-    .sort((a, b) => b - a)
-    .slice(0, k);
-
   let idcg = 0;
-  for (let i = 0; i < idealGrades.length; i += 1) {
-    const rel = idealGrades[i];
-    if (rel !== undefined && rel > 0) {
-      idcg += (2 ** rel - 1) / Math.log2(i + 2);
+  if (maxRel > 0) {
+    for (let i = 0; i < idealGrades.length; i += 1) {
+      const rel = idealGrades[i];
+      if (rel !== undefined && rel > 0) {
+        idcg += (2 ** (rel - maxRel) - 2 ** -maxRel) / Math.log2(i + 2);
+      }
     }
   }
 

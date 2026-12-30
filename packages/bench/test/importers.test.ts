@@ -90,5 +90,19 @@ describe('@gate/bench JSONL & AgentDojo importers (S8.2)', () => {
       expect(gateErr.exitCode).toBe(EXIT_HARNESS_ERROR);
       expect(gateErr.message).toContain('prompt');
     }
+
+    // Prototype keys must not satisfy missing required inputField
+    expect(() =>
+      importJsonlBenchmark(JSON.stringify({ id: 'proto-input' }), {
+        suiteName: 'proto-test',
+        inputField: 'constructor',
+      }),
+    ).toThrowError(GateError);
+    expect(() =>
+      importJsonlBenchmark(JSON.stringify({ id: 'proto-input-2' }), {
+        suiteName: 'proto-test-2',
+        inputField: 'toString',
+      }),
+    ).toThrowError(GateError);
   });
 });
